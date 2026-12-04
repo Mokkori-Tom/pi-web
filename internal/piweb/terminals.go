@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/khangkontum/pi-web/internal/dtach"
@@ -151,6 +150,9 @@ func (t *terminalManager) get(id string) *terminalSession {
 // create spawns a new detached shell in cwd and pins it open with the writer
 // attachment (which also carries later input/resize).
 func (t *terminalManager) create(cwd string, cols, rows uint16) (*terminalSession, error) {
+	if !terminalsSupported {
+		return nil, errors.New("private terminals are not supported on Windows")
+	}
 	if cwd == "" || !isDir(cwd) {
 		if wd, err := os.Getwd(); err == nil {
 			cwd = wd
@@ -299,7 +301,7 @@ func (t *terminalManager) kill(id string) {
 	}
 	if s.PID > 0 {
 		// Signal the whole group: dtach server + shell + descendants.
-		_ = syscall.Kill(-s.PID, syscall.SIGTERM)
+		killGroup(s.PID)
 	}
 	t.removeFiles(id)
 }
@@ -368,7 +370,7 @@ func (t *terminalManager) spawnSubprocess(socket, logFile, cwd string, shellArgv
 	cmd.Stdin = nil
 	cmd.Stdout = logF
 	cmd.Stderr = logF
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = sessionAttr()
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("terminals: start dtach: %w", err)
 	}

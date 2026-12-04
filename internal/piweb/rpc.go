@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
-	"syscall"
 )
 
 // rpcClient speaks the pi coding agent RPC protocol over a child process's
@@ -58,7 +57,7 @@ func startRPCClient(command []string, dir string, env []string, onEvent func(raw
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = groupAttr()
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -256,7 +255,7 @@ func (c *rpcClient) close() {
 	if !closed {
 		_ = c.stdin.Close()
 		if c.cmd.Process != nil {
-			_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGTERM)
+			killGroup(c.cmd.Process.Pid)
 		}
 	}
 	<-c.done
