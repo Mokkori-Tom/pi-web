@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -73,6 +74,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	workspace := fs.String("workspace", "", "agent working directory (default: current directory)")
 	sessionDir := fs.String("session-dir", "", "pi session storage directory (default: ~/.pi/agent/sessions)")
 	piBin := fs.String("pi-bin", "pi", "pi coding agent binary")
+	var piArgs stringList
+	fs.Var(&piArgs, "pi-arg", "argument placed right after -pi-bin, repeatable (e.g. -pi-bin node.exe -pi-arg cli.js)")
 	updateURL := fs.String("update-url", DefaultUpdateURL, "release metadata URL polled for updates")
 	updateInterval := fs.Duration("update-interval", DefaultUpdateInterval, "update check interval (0 disables the background check loop)")
 	autoUpdate := fs.Bool("auto-update", false, "apply newer releases automatically (seeds the persisted UI toggle)")
@@ -88,7 +91,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	cfg := Config{
 		Addr:           *addr,
 		Workspace:      *workspace,
-		PiCommand:      []string{*piBin},
+		PiCommand:      append([]string{*piBin}, piArgs...),
 		Version:        Version,
 		UpdateURL:      *updateURL,
 		UpdateInterval: *updateInterval,
@@ -230,3 +233,9 @@ func Run(ctx context.Context, cfg Config, logw io.Writer) error {
 	}
 	return nil
 }
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, " ") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }

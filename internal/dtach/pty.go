@@ -1,3 +1,5 @@
+//go:build !windows
+
 // PTY allocation with stdlib syscalls only — the replacement for
 // github.com/creack/pty in the shelley-derived code. openPTY is per-platform
 // (pty_linux.go, pty_darwin.go); everything else is shared.
