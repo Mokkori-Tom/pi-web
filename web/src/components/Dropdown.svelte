@@ -67,6 +67,19 @@
     }
   }
 
+  // keep the panel on screen: on a narrow header the anchored side can push
+  // it past the viewport edge, so nudge it back by the overflow
+  $effect(() => {
+    if (!list) return;
+    list.style.translate = "";
+    const r = list.getBoundingClientRect();
+    const margin = 8;
+    let dx = 0;
+    if (r.left < margin) dx = margin - r.left;
+    else if (r.right > innerWidth - margin) dx = innerWidth - margin - r.right;
+    if (dx) list.style.translate = `${dx}px 0`;
+  });
+
   function scrollActive(): void {
     list?.children[active]?.scrollIntoView({ block: "nearest" });
   }
@@ -158,7 +171,7 @@
     top: calc(100% + 4px);
     left: 0;
     min-width: max(100%, 14rem);
-    max-width: 24rem;
+    max-width: min(24rem, calc(100vw - 1rem));
     max-height: 310px;
     overflow-y: auto;
     padding: 4px;

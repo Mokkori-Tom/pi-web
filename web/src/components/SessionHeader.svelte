@@ -59,9 +59,12 @@
     return view.model?.provider && view.model?.id ? `${view.model.provider} ${view.model.id}` : null;
   });
 
+  // ids like "org/Model-Name" lose the org in the header so the part that
+  // tells models apart survives on narrow screens; the picker shows it whole
   const modelLabel = $derived.by(() => {
-    if (session.pending) return session.pending.modelId ?? "default model";
-    return view.model?.id ?? "model";
+    const id = session.pending ? session.pending.modelId : view.model?.id;
+    if (!id) return session.pending ? "default model" : "model";
+    return id.slice(id.lastIndexOf("/") + 1) || id;
   });
 
   const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
@@ -123,14 +126,16 @@
 
   <div class="tools">
     {#if session.id || session.pending}
-      <Dropdown
-        label="Model"
-        items={modelItems}
-        value={currentModelKey}
-        buttonText={modelLabel}
-        align="right"
-        onSelect={pickModel}
-      />
+      <div class="model">
+        <Dropdown
+          label="Model"
+          items={modelItems}
+          value={currentModelKey}
+          buttonText={modelLabel}
+          align="right"
+          onSelect={pickModel}
+        />
+      </div>
       <Dropdown
         label="Thinking level"
         items={thinkingItems}
@@ -182,6 +187,8 @@
     align-items: baseline;
     gap: 0.7em;
     min-width: 0;
+    /* when space runs out, the name (also in the rail) gives way first */
+    flex: 0 10 auto;
   }
   .name {
     font-weight: 600;
@@ -209,6 +216,18 @@
     display: flex;
     align-items: center;
     gap: 0.3rem;
+    /* shrink the pickers (their text ellipsizes) instead of pushing the
+       icon buttons off a narrow screen */
+    min-width: 0;
+  }
+  .tools > * {
+    flex: none;
+  }
+  .tools > .model,
+  .model :global(.dropdown) {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
   }
   .icon {
     display: inline-flex;

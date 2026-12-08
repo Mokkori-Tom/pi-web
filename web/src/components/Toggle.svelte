@@ -28,6 +28,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.55rem;
+    text-align: left; /* a wrapped label stays next to its switch */
     font-size: var(--text-sm);
     color: var(--ink-muted);
   }
