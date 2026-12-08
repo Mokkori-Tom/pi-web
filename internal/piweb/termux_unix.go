@@ -119,6 +119,25 @@ func useTermuxResolver() {
 	}
 }
 
+// useTermuxCerts points Go's TLS at Termux's CA bundle. A GOOS=linux build
+// looks for roots only under /etc/ssl and /etc/pki, which Android lacks, so
+// HTTPS fails with "certificate signed by unknown authority". Does nothing
+// where either exists or SSL_CERT_FILE/SSL_CERT_DIR is already set.
+func useTermuxCerts() {
+	if os.Getenv("SSL_CERT_FILE") != "" || os.Getenv("SSL_CERT_DIR") != "" {
+		return
+	}
+	for _, dir := range []string{"/etc/ssl", "/etc/pki"} {
+		if _, err := os.Stat(dir); err == nil {
+			return
+		}
+	}
+	bundle := filepath.Join(termuxPrefix(), "etc", "tls", "cert.pem")
+	if _, err := os.Stat(bundle); err == nil {
+		os.Setenv("SSL_CERT_FILE", bundle)
+	}
+}
+
 // parseNameservers returns the "nameserver" addresses of a resolv.conf.
 func parseNameservers(f *os.File) []string {
 	var servers []string

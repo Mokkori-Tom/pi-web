@@ -88,6 +88,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	useTermuxResolver()
+	useTermuxCerts()
 
 	cfg := Config{
 		Addr:           *addr,
