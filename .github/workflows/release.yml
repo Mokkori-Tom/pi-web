@@ -34,11 +34,12 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           mkdir -p dist
-          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            ext=; [ "${platform%/*}" = windows ] && ext=.exe
             GOOS=${platform%/*} GOARCH=${platform#*/} CGO_ENABLED=0 \
               go build -trimpath \
                 -ldflags "-s -w -X github.com/khangkontum/pi-web/internal/piweb.Version=${VERSION}" \
-                -o "dist/pi-web_${platform%/*}_${platform#*/}" ./cmd/pi-web
+                -o "dist/pi-web_${platform%/*}_${platform#*/}${ext}" ./cmd/pi-web
           done
 
       - name: checksums
@@ -68,7 +69,8 @@ jobs:
                 linux_amd64:  ($base + "/pi-web_linux_amd64"),
                 linux_arm64:  ($base + "/pi-web_linux_arm64"),
                 darwin_amd64: ($base + "/pi-web_darwin_amd64"),
-                darwin_arm64: ($base + "/pi-web_darwin_arm64")
+                darwin_arm64: ($base + "/pi-web_darwin_arm64"),
+                windows_amd64: ($base + "/pi-web_windows_amd64.exe")
               }
             }' > dist/release.json
           cat dist/release.json
