@@ -87,11 +87,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "pi-web %s\n", Version)
 		return 0
 	}
+	useTermuxResolver()
 
 	cfg := Config{
 		Addr:           *addr,
 		Workspace:      *workspace,
-		PiCommand:      append([]string{*piBin}, piArgs...),
+		PiCommand:      resolveShebang(append([]string{*piBin}, piArgs...)),
 		Version:        Version,
 		UpdateURL:      *updateURL,
 		UpdateInterval: *updateInterval,
