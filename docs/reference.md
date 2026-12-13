@@ -32,6 +32,7 @@ accounts, cookies, or TLS.
 | --- | --- |
 | `GET /api/sessions` | List sessions (stored + live) |
 | `POST /api/sessions` | Create a session (optional `message`, `name`, `cwd`, `provider`+`modelId`, `thinking`) |
+| `GET /api/sessions-changes` | SSE stream of bare `changed` events whenever a session spawns, exits, or starts or settles a turn; clients re-fetch `GET /api/sessions` |
 | `GET /api/sessions/{id}/events` | SSE stream of agent events (snapshot includes the session `cwd`). A session with no running child is served cold: the snapshot is read from its JSONL file without spawning pi, and the stream re-snapshots from the child once something interacts with the session |
 | `POST /api/sessions/{id}/message` | Send a message to a session (optional `images: [{data, mimeType}]`, base64) |
 | `POST /api/sessions/{id}/abort` | Abort the current turn |
