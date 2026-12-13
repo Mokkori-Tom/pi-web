@@ -42,6 +42,7 @@ export interface SessionSummary {
   title: string;
   updatedAt: string;
   live: boolean;
+  busy: boolean;
 }
 
 export interface ModelInfo {

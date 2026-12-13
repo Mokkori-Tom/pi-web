@@ -153,7 +153,9 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	live := s.sv.live()
 	for i := range sessions {
-		sessions[i].Live = live[sessions[i].ID]
+		busy, ok := live[sessions[i].ID]
+		sessions[i].Live = ok
+		sessions[i].Busy = busy
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
 }

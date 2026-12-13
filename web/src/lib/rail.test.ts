@@ -19,6 +19,7 @@ function summary(over: Partial<SessionSummary>): SessionSummary {
     title: "t",
     updatedAt: new Date(NOW).toISOString(),
     live: false,
+    busy: false,
     ...over,
   };
 }

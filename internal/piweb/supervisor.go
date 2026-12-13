@@ -302,13 +302,17 @@ func isDir(path string) bool {
 }
 
 // live reports the session ids with a running pi child.
+// live reports, for each session with a running pi child, whether a turn is
+// in progress (true) or the child is merely idle (false).
 func (sv *supervisor) live() map[string]bool {
 	sv.mu.Lock()
 	defer sv.mu.Unlock()
 	out := make(map[string]bool, len(sv.sessions))
 	for id, s := range sv.sessions {
 		if s.rpc.alive() {
-			out[id] = true
+			s.mu.Lock()
+			out[id] = s.streaming
+			s.mu.Unlock()
 		}
 	}
 	return out

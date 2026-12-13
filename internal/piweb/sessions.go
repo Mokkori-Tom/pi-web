@@ -21,6 +21,7 @@ type SessionInfo struct {
 	Title     string    `json:"title"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	Live      bool      `json:"live"`
+	Busy      bool      `json:"busy"`
 }
 
 // sessionHeadScanLimit bounds how much of a session file is read while

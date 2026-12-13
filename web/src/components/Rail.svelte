@@ -120,8 +120,8 @@
             <span class="label group-name">{group.label}</span>
             {#if isCollapsed}
               <span class="count">{group.sessions.length}</span>
-              {#if group.sessions.some((s) => s.live)}
-                <span class="pulse" title="live session inside"></span>
+              {#if group.sessions.some((s) => s.busy)}
+                <span class="pulse" title="running session inside"></span>
               {/if}
             {/if}
           </button>
@@ -145,7 +145,10 @@
             onclick={() => router.openSession(s.id)}
           >
             <span class="live-slot">
-              {#if s.live}<span class="pulse" title="live"></span>{/if}
+              {#if s.busy}<span class="pulse" title="running"></span>{:else if s.live}<span
+                  class="idle-dot"
+                  title="open, idle"
+                ></span>{/if}
             </span>
             <span class="title">{s.title || s.id}</span>
             <span class="when">{timeAgo(s.updatedAt)}</span>
@@ -332,6 +335,14 @@
   .item.active {
     background: var(--surface-2);
     color: var(--ink);
+  }
+  .idle-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--live);
+    opacity: 0.45;
   }
   .live-slot {
     flex: none;
