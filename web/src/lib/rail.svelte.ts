@@ -130,6 +130,9 @@ function readPrefs(): Record<string, GroupPref> {
   return {};
 }
 
+const IDLE_POLL_MS = 30000;
+const BUSY_POLL_MS = 3000;
+
 class Rail {
   groups = $state<ProjectGroup[]>([]);
   error = $state<string | null>(null);
@@ -138,6 +141,7 @@ class Rail {
   // transient per-page "…more" expansions; not worth persisting
   showAll = $state<Record<string, boolean>>({});
   #timer: number | undefined;
+  #running = false;
 
   // setGroup records an explicit choice, flipping the currently shown state.
   setGroup(cwd: string, pref: GroupPref): void {
@@ -157,17 +161,28 @@ class Rail {
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err);
     }
+    this.#schedule();
   }
 
-  // start polls slowly (live flags change server-side) and refreshes on focus.
+  // #schedule polls fast while any turn runs so the pulse stops near when the
+  // turn does (including sessions not open here), and slowly otherwise.
+  #schedule(): void {
+    if (!this.#running) return;
+    clearTimeout(this.#timer);
+    const busy = this.groups.some((g) => g.sessions.some((s) => s.busy));
+    this.#timer = window.setTimeout(() => this.refresh(), busy ? BUSY_POLL_MS : IDLE_POLL_MS);
+  }
+
+  // start polls (live/busy flags change server-side) and refreshes on focus.
   start(): void {
+    this.#running = true;
     this.refresh();
-    this.#timer = window.setInterval(() => this.refresh(), 30000);
     window.addEventListener("focus", () => this.refresh());
   }
 
   stop(): void {
-    if (this.#timer !== undefined) clearInterval(this.#timer);
+    this.#running = false;
+    clearTimeout(this.#timer);
   }
 }
 
