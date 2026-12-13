@@ -13,6 +13,7 @@
   // and thinking pickers plus app buttons on the right.
   import Dropdown from "./Dropdown.svelte";
   import { api, type ModelInfo } from "../lib/api";
+  import { rail } from "../lib/rail.svelte";
   import { session } from "../lib/session.svelte";
   import { toasts } from "../lib/toasts.svelte";
 
@@ -104,8 +105,13 @@
     }
   }
 
+  // unnamed sessions read like the rail (first message) rather than an id
+  const railTitle = $derived(
+    rail.groups.flatMap((g) => g.sessions).find((s) => s.id === session.id)?.title ?? "",
+  );
   const name = $derived(
-    view.sessionName || (session.pending ? "new session" : session.id ? session.id.slice(0, 8) : "pi-web"),
+    view.sessionName ||
+      (session.pending ? "new session" : session.id ? railTitle || session.id.slice(0, 8) : "pi-web"),
   );
   const cwd = $derived(session.cwd ?? "");
 </script>
@@ -160,6 +166,10 @@
     <button type="button" class="icon" title="Settings (⌘,)" onclick={onSettings}>⚙</button>
   </div>
 </header>
+{#if session.id || session.pending}
+  <!-- narrow screens: the header row has no room for the name, so it gets its own line -->
+  <div class="subtitle" title={name}>{name}</div>
+{/if}
 
 <style>
   .header {
@@ -245,16 +255,31 @@
     background: var(--surface-2);
   }
   /* narrow screens: shed what a touch device can't use and compact the rest */
+  .subtitle {
+    display: none;
+  }
   @media (max-width: 700px) {
+    .who {
+      display: none;
+    }
+    .subtitle {
+      display: block;
+      padding: 0.2rem 0.75rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
     .cwd {
       display: none;
     }
     .header {
       gap: 0.45rem;
       padding: 0.4rem 0.6rem;
-    }
-    .name {
-      max-width: 9rem;
     }
     .help {
       display: none; /* keyboard-shortcut help without a keyboard */
