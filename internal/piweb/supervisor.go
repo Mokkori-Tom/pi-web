@@ -3,6 +3,7 @@ package piweb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -13,6 +14,15 @@ import (
 // running turn is kept alive before being reaped. Session state lives in pi's
 // JSONL files, so reaping loses nothing.
 const sessionIdleTimeout = 30 * time.Minute
+
+// dialogUnwatchedGrace is how long an extension dialog waits for a browser to
+// come back once the last one disconnects (a phone switching apps drops its
+// stream) before it is cancelled so the agent can continue.
+const dialogUnwatchedGrace = 2 * time.Minute
+
+// errDialogGone reports an answer to a dialog that is no longer pending:
+// another browser answered it, it timed out, or it was cancelled.
+var errDialogGone = errors.New("dialog is no longer pending")
 
 // agentState mirrors the fields of pi's get_state response that pi-web needs.
 type agentState struct {
@@ -46,6 +56,125 @@ type session struct {
 	recycleWhenSettled bool
 	// onBusyChange runs (without s.mu held) when streaming flips.
 	onBusyChange func()
+	// dialogs are extension UI requests waiting on a browser, by request id.
+	dialogs map[string]*pendingDialog
+	// dialogGrace cancels pending dialogs when no browser is watching.
+	dialogGrace *time.Timer
+}
+
+type pendingDialog struct {
+	raw   []byte
+	timer *time.Timer // pi's own timeout, mirrored to drop the entry
+}
+
+// acceptDialog keeps an extension dialog for a browser to answer. With no
+// browser connected it declines, and the rpc client auto-cancels.
+func (s *session) acceptDialog(id string, raw []byte) bool {
+	var req struct {
+		Timeout int64 `json:"timeout"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.subs) == 0 {
+		return false
+	}
+	if s.dialogs == nil {
+		s.dialogs = make(map[string]*pendingDialog)
+	}
+	d := &pendingDialog{raw: append([]byte(nil), raw...)}
+	if req.Timeout > 0 {
+		// pi resolves timed-out dialogs itself; just forget ours
+		d.timer = time.AfterFunc(time.Duration(req.Timeout)*time.Millisecond, func() {
+			s.resolveDialog(id)
+		})
+	}
+	s.dialogs[id] = d
+	return true
+}
+
+// takeDialog removes a pending dialog, reporting whether it was pending.
+func (s *session) takeDialog(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.dialogs[id]
+	if !ok {
+		return false
+	}
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	delete(s.dialogs, id)
+	return true
+}
+
+// resolveDialog drops a pending dialog and tells browsers to close it.
+func (s *session) resolveDialog(id string) bool {
+	if !s.takeDialog(id) {
+		return false
+	}
+	if ev, err := json.Marshal(map[string]any{"type": "piweb_ui_resolved", "id": id}); err == nil {
+		s.broadcast(ev)
+	}
+	return true
+}
+
+// answerDialog sends a browser's answer to pi. The first answer wins; later
+// ones get errDialogGone.
+func (s *session) answerDialog(id string, fields map[string]any) error {
+	if !s.takeDialog(id) {
+		return errDialogGone
+	}
+	err := s.rpc.respondUI(id, fields)
+	if ev, merr := json.Marshal(map[string]any{"type": "piweb_ui_resolved", "id": id}); merr == nil {
+		s.broadcast(ev)
+	}
+	return err
+}
+
+// pendingDialogs returns the raw requests still waiting, for snapshots.
+func (s *session) pendingDialogs() []json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]json.RawMessage, 0, len(s.dialogs))
+	for _, d := range s.dialogs {
+		out = append(out, d.raw)
+	}
+	return out
+}
+
+// cancelUnwatchedDialogs cancels every pending dialog if no browser has come
+// back since the grace timer started.
+func (s *session) cancelUnwatchedDialogs() {
+	s.mu.Lock()
+	if len(s.subs) > 0 {
+		s.mu.Unlock()
+		return
+	}
+	ids := make([]string, 0, len(s.dialogs))
+	for id, d := range s.dialogs {
+		if d.timer != nil {
+			d.timer.Stop()
+		}
+		ids = append(ids, id)
+	}
+	s.dialogs = nil
+	rpc := s.rpc
+	s.mu.Unlock()
+	for _, id := range ids {
+		_ = rpc.respondUI(id, map[string]any{"cancelled": true})
+	}
+}
+
+// closeSubs ends every subscriber stream; browsers reconnect and re-resolve
+// the session.
+func (s *session) closeSubs() {
+	s.mu.Lock()
+	for ch := range s.subs {
+		delete(s.subs, ch)
+		close(ch)
+	}
+	s.mu.Unlock()
 }
 
 func (s *session) subscribe() chan []byte {
@@ -53,6 +182,10 @@ func (s *session) subscribe() chan []byte {
 	s.mu.Lock()
 	s.subs[ch] = struct{}{}
 	s.lastActive = time.Now()
+	if s.dialogGrace != nil {
+		s.dialogGrace.Stop()
+		s.dialogGrace = nil
+	}
 	s.mu.Unlock()
 	return ch
 }
@@ -64,6 +197,14 @@ func (s *session) unsubscribe(ch chan []byte) {
 		close(ch)
 	}
 	s.lastActive = time.Now()
+	if len(s.subs) == 0 && len(s.dialogs) > 0 && s.dialogGrace == nil {
+		s.dialogGrace = time.AfterFunc(dialogUnwatchedGrace, func() {
+			s.mu.Lock()
+			s.dialogGrace = nil
+			s.mu.Unlock()
+			s.cancelUnwatchedDialogs()
+		})
+	}
 	s.mu.Unlock()
 }
 
@@ -204,6 +345,14 @@ func (sv *supervisor) spawn(ctx context.Context, sessionRef, workDir string) (*s
 		return nil, err
 	}
 	s.rpc = rpc
+	rpc.setDialogHook(s.acceptDialog)
+	// When the child exits for any reason, drop its browser streams (they
+	// would otherwise idle on heartbeats forever) and update the rail.
+	go func() {
+		<-rpc.done
+		s.closeSubs()
+		sv.signalChange()
+	}()
 
 	stateCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -325,6 +474,30 @@ func (sv *supervisor) get(ctx context.Context, id string) (*session, error) {
 	sv.signalLiveLocked()
 	sv.mu.Unlock()
 	return s, nil
+}
+
+// rekey re-registers a child under the session pi switched it to (fork and
+// clone move the running pi onto a new session file). Browsers watching the
+// old session are disconnected so they reconnect to it cold, and an older
+// child already serving the new id is retired.
+func (sv *supervisor) rekey(s *session, newID, newFile string) {
+	sv.mu.Lock()
+	oldID := s.id
+	if sv.sessions[oldID] == s {
+		delete(sv.sessions, oldID)
+	}
+	prev := sv.sessions[newID]
+	s.mu.Lock()
+	s.id = newID
+	s.file = newFile
+	s.mu.Unlock()
+	sv.sessions[newID] = s
+	sv.signalLiveLocked()
+	sv.mu.Unlock()
+	if prev != nil && prev != s {
+		prev.rpc.close()
+	}
+	s.closeSubs()
 }
 
 // isDir reports whether path exists and is a directory.

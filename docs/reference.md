@@ -41,8 +41,12 @@ accounts, cookies, or TLS.
 | `POST /api/sessions/{id}/thinking` | Set reasoning effort (`{level}`: off/minimal/low/medium/high/xhigh) |
 | `GET /api/sessions/{id}/commands` | List slash commands pi accepts: extensions, prompt templates, skills (`get_commands`) |
 | `GET /api/sessions/{id}/fork-messages` | List user messages available to fork from (`get_fork_messages`) |
-| `POST /api/sessions/{id}/fork` | Fork the session at `{entryId}`; broadcasts a `piweb_fork` event |
-| `POST /api/sessions/{id}/compact` | Manually compact the session context (`compact`) |
+| `POST /api/sessions/{id}/fork` | Fork the session at `{entryId}`; broadcasts a `piweb_fork` event and returns the new session `id`. pi moves the running child onto the fork, so streams on the source session end and reconnect to it cold |
+| `POST /api/sessions/{id}/clone` | Duplicate the session at its current position (`clone`); same behavior as fork. The copy runs on freshly loaded AGENTS.md, skills, and extensions |
+| `POST /api/sessions/{id}/name` | Rename the session (`{name}`); broadcasts a `piweb_name` event |
+| `GET /api/sessions/{id}/export` | Download the session as HTML (`export_html`) |
+| `POST /api/sessions/{id}/ui-response` | Answer an extension dialog (`{id, value}`, `{id, confirmed}`, or `{id, cancelled: true}`); 409 when it is no longer pending. Dialogs reach browsers only while one is connected, are cancelled two minutes after the last one disconnects, and appear in the snapshot's `dialogs` while pending |
+| `POST /api/sessions/{id}/compact` | Manually compact the session context (`compact`, optional `{customInstructions}`) |
 | `POST /api/sessions/{id}/compaction-auto` | Toggle automatic compaction (`{enabled}`) |
 | `POST /api/sessions/{id}/retry-abort` | Abort an in-progress auto-retry (`abort_retry`) |
 | `POST /api/sessions/{id}/steering` | Set steering-message delivery (`{mode}`: all/one-at-a-time) |

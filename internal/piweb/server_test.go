@@ -1292,3 +1292,214 @@ func TestTerminalKillEndpoint(t *testing.T) {
 		t.Fatalf("terminal survived delete: %+v", listing)
 	}
 }
+
+// TestCloneRekeysChild asserts clone returns the session pi switched to,
+// keeps serving it from the same child, and drops streams on the source.
+func TestCloneRekeysChild(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeBody(t, resp, &created)
+
+	stream, err := http.Get(ts.URL + "/api/sessions/" + created.ID + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	readSSE(t, stream, 1, 10*time.Second) // snapshot
+
+	cloneResp := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/clone", map[string]any{})
+	if cloneResp.StatusCode != http.StatusOK {
+		t.Fatalf("clone: status %d", cloneResp.StatusCode)
+	}
+	var cloned struct {
+		ID string `json:"id"`
+	}
+	decodeBody(t, cloneResp, &cloned)
+	if cloned.ID != created.ID+"-clone" {
+		t.Fatalf("clone id %q, want %q", cloned.ID, created.ID+"-clone")
+	}
+
+	// the source stream ends so the browser reconnects to the source cold
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, stream.Body)
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("source stream should end after clone")
+	}
+
+	// the clone's id is served by the re-keyed child: its snapshot says so
+	next, err := http.Get(ts.URL + "/api/sessions/" + cloned.ID + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Body.Close()
+	events := readSSE(t, next, 1, 10*time.Second)
+	if len(events) == 0 || events[0].name != "snapshot" || !strings.Contains(events[0].data, cloned.ID) {
+		t.Fatalf("expected the clone's snapshot, got %+v", events)
+	}
+}
+
+func TestSetNameEndpoint(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeBody(t, resp, &created)
+
+	stream, err := http.Get(ts.URL + "/api/sessions/" + created.ID + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+
+	ok := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/name", map[string]any{"name": " my work "})
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("name: status %d", ok.StatusCode)
+	}
+	ok.Body.Close()
+	var saw bool
+	for _, ev := range readSSE(t, stream, 2, 10*time.Second) {
+		if ev.name == "pi" && strings.Contains(ev.data, `"piweb_name"`) && strings.Contains(ev.data, `"my work"`) {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Error("expected a trimmed piweb_name broadcast")
+	}
+
+	bad := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/name", map[string]any{"name": "  "})
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("blank name: status %d, want 400", bad.StatusCode)
+	}
+	bad.Body.Close()
+}
+
+func TestExportEndpoint(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeBody(t, resp, &created)
+
+	exp, err := http.Get(ts.URL + "/api/sessions/" + created.ID + "/export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exp.Body.Close()
+	if exp.StatusCode != http.StatusOK {
+		t.Fatalf("export: status %d", exp.StatusCode)
+	}
+	if cd := exp.Header.Get("Content-Disposition"); !strings.Contains(cd, "attachment") || !strings.Contains(cd, ".html") {
+		t.Fatalf("unexpected Content-Disposition %q", cd)
+	}
+	body, _ := io.ReadAll(exp.Body)
+	if !strings.Contains(string(body), "stub export") {
+		t.Fatalf("unexpected export body %q", body)
+	}
+}
+
+func TestCompactWithInstructions(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeBody(t, resp, &created)
+
+	c := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/compact", map[string]any{"customInstructions": "keep code"})
+	var out struct {
+		Result struct {
+			Summary string `json:"summary"`
+		} `json:"result"`
+	}
+	decodeBody(t, c, &out)
+	if out.Result.Summary != "compacted: keep code" {
+		t.Fatalf("instructions not forwarded: %q", out.Result.Summary)
+	}
+}
+
+// TestDialogAnsweredByBrowser asserts an extension dialog reaches a watching
+// browser instead of being auto-cancelled, the answer reaches pi, and a
+// second answer is refused.
+func TestDialogAnsweredByBrowser(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeBody(t, resp, &created)
+
+	stream, err := http.Get(ts.URL + "/api/sessions/" + created.ID + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	readSSE(t, stream, 1, 10*time.Second) // snapshot
+
+	msg := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/message", map[string]any{"message": "ask"})
+	msg.Body.Close()
+	var asked bool
+	for _, ev := range readSSE(t, stream, 1, 10*time.Second) {
+		if strings.Contains(ev.data, `"dlg-ask"`) && strings.Contains(ev.data, "extension_ui_request") {
+			asked = true
+		}
+	}
+	if !asked {
+		t.Fatal("expected the dialog request to reach the browser")
+	}
+
+	ans := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/ui-response", map[string]any{"id": "dlg-ask", "confirmed": true})
+	if ans.StatusCode != http.StatusOK {
+		t.Fatalf("answer: status %d", ans.StatusCode)
+	}
+	ans.Body.Close()
+
+	var result, resolved bool
+	for _, ev := range readSSE(t, stream, 2, 10*time.Second) {
+		if strings.Contains(ev.data, "stub_dialog_result") && strings.Contains(ev.data, `"confirmed":true`) && strings.Contains(ev.data, `"cancelled":false`) {
+			result = true
+		}
+		if strings.Contains(ev.data, "piweb_ui_resolved") {
+			resolved = true
+		}
+	}
+	if !result || !resolved {
+		t.Fatalf("want pi to get the answer (%v) and browsers told (%v)", result, resolved)
+	}
+
+	again := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/ui-response", map[string]any{"id": "dlg-ask", "confirmed": false})
+	if again.StatusCode != http.StatusConflict {
+		t.Fatalf("second answer: status %d, want 409", again.StatusCode)
+	}
+	again.Body.Close()
+}
+
+// TestAcceptDialogNeedsWatcher asserts dialogs are only held for a browser
+// when one is connected, and show up for snapshots while pending.
+func TestAcceptDialogNeedsWatcher(t *testing.T) {
+	s := &session{subs: map[chan []byte]struct{}{}}
+	raw := []byte(`{"type":"extension_ui_request","id":"d1","method":"confirm"}`)
+	if s.acceptDialog("d1", raw) {
+		t.Fatal("no browser connected: dialog should be declined (auto-cancelled)")
+	}
+	ch := s.subscribe()
+	if !s.acceptDialog("d1", raw) {
+		t.Fatal("a watching browser should get the dialog")
+	}
+	if got := s.pendingDialogs(); len(got) != 1 {
+		t.Fatalf("pending dialogs = %d, want 1", len(got))
+	}
+	if !s.takeDialog("d1") || s.takeDialog("d1") {
+		t.Fatal("takeDialog should succeed exactly once")
+	}
+	s.unsubscribe(ch)
+}

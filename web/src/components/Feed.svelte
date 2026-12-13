@@ -11,8 +11,7 @@
   import VirtualFeed from "./VirtualFeed.svelte";
   import WorkGroupBlock from "./WorkGroupBlock.svelte";
   import { api } from "../lib/api";
-  import { rail } from "../lib/rail.svelte";
-  import { router } from "../lib/router.svelte";
+  import { gotoBranch } from "../lib/builtins";
   import { session } from "../lib/session.svelte";
   import { toasts } from "../lib/toasts.svelte";
   import {
@@ -65,19 +64,13 @@
       const currentId = session.id;
       const resp = (await api.fork(currentId, entry.entryId)) as {
         result?: { text?: string; cancelled?: boolean };
+        id?: string;
       };
       if (resp.result?.cancelled) {
         toasts.show("Fork cancelled by an extension.", "warning");
         return;
       }
-      await rail.refresh();
-      const group = rail.groups.find((g) => g.cwd === view.cwd);
-      const newest = group?.sessions[0];
-      if (newest && newest.id !== currentId) {
-        router.openSession(newest.id);
-      } else {
-        session.reopen();
-      }
+      await gotoBranch(currentId, resp.id);
       // pi hands back the forked message so the operator can revise and
       // resend; deliver it after the reopened snapshot settles the composer
       const text = resp.result?.text;

@@ -156,7 +156,7 @@ export interface ForkMessage {
 export interface CommandInfo {
   name: string;
   description?: string;
-  source: "extension" | "prompt" | "skill";
+  source: "extension" | "prompt" | "skill" | "pi-web";
   location?: "user" | "project" | "path";
   path?: string;
 }
@@ -180,8 +180,19 @@ export const api = {
   forkMessages: (id: string) =>
     request<{ messages: ForkMessage[] }>(`/api/sessions/${sid(id)}/fork-messages`),
   fork: (id: string, entryId: string) =>
-    postJSON<{ result: unknown }>(`/api/sessions/${sid(id)}/fork`, { entryId }),
-  compact: (id: string) => postJSON<{ result: unknown }>(`/api/sessions/${sid(id)}/compact`, {}),
+    postJSON<{ result: unknown; id?: string }>(`/api/sessions/${sid(id)}/fork`, { entryId }),
+  clone: (id: string) => postJSON<{ result: unknown; id?: string }>(`/api/sessions/${sid(id)}/clone`, {}),
+  setName: (id: string, name: string) => postJSON<void>(`/api/sessions/${sid(id)}/name`, { name }),
+  exportUrl: (id: string) => `/api/sessions/${sid(id)}/export`,
+  uiResponse: (
+    id: string,
+    body: { id: string; value?: string; confirmed?: boolean; cancelled?: boolean },
+  ) => postJSON<void>(`/api/sessions/${sid(id)}/ui-response`, body),
+  compact: (id: string, customInstructions?: string) =>
+    postJSON<{ result: unknown }>(
+      `/api/sessions/${sid(id)}/compact`,
+      customInstructions ? { customInstructions } : {},
+    ),
   setAutoCompaction: (id: string, enabled: boolean) =>
     postJSON<void>(`/api/sessions/${sid(id)}/compaction-auto`, { enabled }),
   abortRetry: (id: string) => postJSON<void>(`/api/sessions/${sid(id)}/retry-abort`, {}),

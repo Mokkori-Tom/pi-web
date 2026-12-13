@@ -32,6 +32,28 @@ type rpcClient struct {
 
 	reqSeq  atomic.Int64
 	onEvent func(raw []byte)
+	// dialogHook, when set, decides whether a dialog-style extension UI
+	// request is left for a browser to answer (true) or auto-cancelled.
+	// Guarded by mu.
+	dialogHook func(id string, raw []byte) bool
+}
+
+// setDialogHook installs the dialog decision hook; until it is set every
+// dialog is auto-cancelled.
+func (c *rpcClient) setDialogHook(hook func(id string, raw []byte) bool) {
+	c.mu.Lock()
+	c.dialogHook = hook
+	c.mu.Unlock()
+}
+
+// respondUI answers an extension UI dialog. fields carries value, confirmed,
+// or cancelled.
+func (c *rpcClient) respondUI(id string, fields map[string]any) error {
+	msg := map[string]any{"type": "extension_ui_response", "id": id}
+	for k, v := range fields {
+		msg[k] = v
+	}
+	return c.writeLine(msg)
 }
 
 type rpcResponse struct {
@@ -113,8 +135,9 @@ func (c *rpcClient) readLoop(stdout io.Reader) {
 }
 
 // dispatch routes one protocol line: responses complete pending requests,
-// dialog-style extension UI requests are auto-cancelled so the agent never
-// blocks on a UI we do not provide, and everything is forwarded as an event.
+// dialog-style extension UI requests go to a browser when the dialog hook
+// accepts them and are auto-cancelled otherwise (so the agent never blocks
+// with nobody to answer), and everything is forwarded as an event.
 func (c *rpcClient) dispatch(line []byte) {
 	var head struct {
 		Type   string `json:"type"`
@@ -145,12 +168,12 @@ func (c *rpcClient) dispatch(line []byte) {
 	case "extension_ui_request":
 		switch head.Method {
 		case "select", "confirm", "input", "editor":
-			cancel := map[string]any{
-				"type":      "extension_ui_response",
-				"id":        head.ID,
-				"cancelled": true,
+			c.mu.Lock()
+			hook := c.dialogHook
+			c.mu.Unlock()
+			if hook == nil || !hook(head.ID, line) {
+				_ = c.respondUI(head.ID, map[string]any{"cancelled": true})
 			}
-			_ = c.writeLine(cancel)
 		}
 	}
 

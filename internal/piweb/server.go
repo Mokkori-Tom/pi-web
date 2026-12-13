@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -81,6 +82,10 @@ func newServer(cfg Config, sv *supervisor, upd *updater, pi *piManager, tm *term
 	s.mux.HandleFunc("GET /api/sessions/{id}/commands", s.handleCommands)
 	s.mux.HandleFunc("GET /api/sessions/{id}/fork-messages", s.handleForkMessages)
 	s.mux.HandleFunc("POST /api/sessions/{id}/fork", s.handleFork)
+	s.mux.HandleFunc("POST /api/sessions/{id}/clone", s.handleClone)
+	s.mux.HandleFunc("POST /api/sessions/{id}/name", s.handleSetName)
+	s.mux.HandleFunc("GET /api/sessions/{id}/export", s.handleExport)
+	s.mux.HandleFunc("POST /api/sessions/{id}/ui-response", s.handleUIResponse)
 	s.mux.HandleFunc("POST /api/sessions/{id}/compact", s.handleCompact)
 	s.mux.HandleFunc("POST /api/sessions/{id}/compaction-auto", s.handleCompactionAuto)
 	s.mux.HandleFunc("POST /api/sessions/{id}/retry-abort", s.handleRetryAbort)
@@ -391,6 +396,7 @@ func (s *server) snapshot(ctx context.Context, sess *session) ([]byte, error) {
 		"state":    state,
 		"messages": messages,
 		"stats":    stats,
+		"dialogs":  sess.pendingDialogs(),
 	})
 }
 
@@ -934,13 +940,10 @@ func (s *server) handleForkMessages(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// handleFork forks the session at entryId via pi's fork command, then
-// broadcasts a piweb_fork event so other connected browsers refresh.
+// handleFork forks the session at entryId via pi's fork command. pi moves
+// the running child onto the new session, so it is re-registered under the
+// new id (see branchSession).
 func (s *server) handleFork(w http.ResponseWriter, r *http.Request) {
-	sess, ok := s.session(w, r)
-	if !ok {
-		return
-	}
 	var req struct {
 		EntryID string `json:"entryId"`
 	}
@@ -951,18 +954,179 @@ func (s *server) handleFork(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, fmt.Errorf("entryId is required"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	s.branchSession(w, r, map[string]any{"type": "fork", "entryId": req.EntryID})
+}
+
+// handleClone duplicates the session at its current position via pi's clone
+// command. Like fork, pi rebuilds its runtime for the copy, so the clone runs
+// on freshly loaded AGENTS.md, skills, and extensions.
+func (s *server) handleClone(w http.ResponseWriter, r *http.Request) {
+	s.branchSession(w, r, map[string]any{"type": "clone"})
+}
+
+// branchSession runs fork or clone, then re-keys the child to the session pi
+// switched it to and returns that id. Browsers on the source session are
+// disconnected and reconnect to it cold; a piweb_fork event lets them refresh
+// the rail first.
+func (s *server) branchSession(w http.ResponseWriter, r *http.Request, cmd map[string]any) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
 	defer cancel()
 	sess.touch()
 	var data json.RawMessage
-	if err := sess.rpc.call(ctx, map[string]any{"type": "fork", "entryId": req.EntryID}, &data); err != nil {
+	if err := sess.rpc.call(ctx, cmd, &data); err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
-	if event, err := json.Marshal(map[string]any{"type": "piweb_fork", "entryId": req.EntryID}); err == nil {
+	var res struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	_ = json.Unmarshal(data, &res)
+	if res.Cancelled {
+		writeJSON(w, http.StatusOK, map[string]any{"result": data})
+		return
+	}
+	var st agentState
+	if err := sess.rpc.call(ctx, map[string]any{"type": "get_state"}, &st); err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	if event, err := json.Marshal(map[string]any{"type": "piweb_fork", "entryId": cmd["entryId"]}); err == nil {
 		sess.broadcast(event)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"result": data})
+	if st.SessionID != "" && st.SessionID != sess.id {
+		s.sv.rekey(sess, st.SessionID, st.SessionFile)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": data, "id": st.SessionID})
+}
+
+// handleSetName renames the session via pi's set_session_name and tells
+// connected browsers.
+func (s *server) handleSetName(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("name is required"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	sess.touch()
+	if err := sess.rpc.call(ctx, map[string]any{"type": "set_session_name", "name": name}, nil); err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	if event, err := json.Marshal(map[string]any{"type": "piweb_name", "name": name}); err == nil {
+		sess.broadcast(event)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleExport has pi render the session as HTML into a temp file and serves
+// it as a download.
+func (s *server) handleExport(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	dir, err := os.MkdirTemp("", "pi-web-export-")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
+	defer cancel()
+	sess.touch()
+	var res struct {
+		Path string `json:"path"`
+	}
+	out := filepath.Join(dir, "session.html")
+	if err := sess.rpc.call(ctx, map[string]any{"type": "export_html", "outputPath": out}, &res); err != nil {
+		httpError(w, http.StatusBadGateway, err)
+		return
+	}
+	if res.Path == "" {
+		res.Path = out
+	}
+	data, err := os.ReadFile(res.Path)
+	if err != nil {
+		httpError(w, http.StatusBadGateway, fmt.Errorf("read export: %w", err))
+		return
+	}
+	if res.Path != out {
+		_ = os.Remove(res.Path)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pi-session-%s.html"`, safeFilePart(sess.id)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// safeFilePart keeps an id usable inside a quoted filename.
+func safeFilePart(id string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return r
+		}
+		return -1
+	}, id)
+}
+
+// handleUIResponse answers an extension dialog (select, confirm, input,
+// editor) on behalf of the operator. 409 means it is no longer pending.
+func (s *server) handleUIResponse(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		ID        string  `json:"id"`
+		Value     *string `json:"value"`
+		Confirmed *bool   `json:"confirmed"`
+		Cancelled bool    `json:"cancelled"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.ID == "" {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("id is required"))
+		return
+	}
+	fields := map[string]any{}
+	switch {
+	case req.Cancelled:
+		fields["cancelled"] = true
+	case req.Confirmed != nil:
+		fields["confirmed"] = *req.Confirmed
+	case req.Value != nil:
+		fields["value"] = *req.Value
+	default:
+		httpError(w, http.StatusBadRequest, fmt.Errorf("one of value, confirmed, cancelled is required"))
+		return
+	}
+	sess.touch()
+	if err := sess.answerDialog(req.ID, fields); err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, errDialogGone) {
+			status = http.StatusConflict
+		}
+		httpError(w, status, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // handleCompact manually compacts the session context via pi's compact command.
@@ -971,11 +1135,20 @@ func (s *server) handleCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// the body is optional; customInstructions steers what the summary keeps
+	var req struct {
+		CustomInstructions string `json:"customInstructions"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
+	cmd := map[string]any{"type": "compact"}
+	if instr := strings.TrimSpace(req.CustomInstructions); instr != "" {
+		cmd["customInstructions"] = instr
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Minute)
 	defer cancel()
 	sess.touch()
 	var data json.RawMessage
-	if err := sess.rpc.call(ctx, map[string]any{"type": "compact"}, &data); err != nil {
+	if err := sess.rpc.call(ctx, cmd, &data); err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}

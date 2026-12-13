@@ -10,6 +10,7 @@
   // is client-side fuzzy on the name. The composer owns the keyboard and
   // forwards keys here.
   import { api, type CommandInfo } from "../lib/api";
+  import { BUILTIN_COMMANDS } from "../lib/commands";
   import { filterFuzzy, highlightSegments, type FuzzyMatch } from "../lib/fuzzy";
 
   let {
@@ -54,13 +55,18 @@
       });
   });
 
-  const byName = $derived(new Map(commands.map((c) => [c.name, c])));
+  // pi-web's own commands first; they shadow same-named session commands
+  const all = $derived<CommandInfo[]>([
+    ...BUILTIN_COMMANDS.map((c) => ({ ...c, source: "pi-web" as const })),
+    ...commands.filter((c) => !BUILTIN_COMMANDS.some((b) => b.name === c.name)),
+  ]);
+  const byName = $derived(new Map(all.map((c) => [c.name, c])));
   const matches = $derived<FuzzyMatch[]>(
     query === ""
-      ? commands.map((c) => ({ text: c.name, score: 0, positions: [] })).slice(0, 40)
+      ? all.map((c) => ({ text: c.name, score: 0, positions: [] })).slice(0, 40)
       : filterFuzzy(
           query,
-          commands.map((c) => c.name),
+          all.map((c) => c.name),
           40,
         ),
   );
@@ -71,8 +77,9 @@
   });
 
   // tag mirrors the TUI's origin marker: [u]ser / [p]roject / [f]ile path
-  // for prompts and skills, [x] for extension commands.
+  // for prompts and skills, [x] for extension commands, [w] for pi-web's own.
   function tag(c: CommandInfo): string {
+    if (c.source === "pi-web") return "w";
     if (c.source === "extension") return "x";
     if (c.location === "path") return "f";
     return c.location?.[0] ?? c.source[0];
@@ -111,7 +118,7 @@
 </script>
 
 <div class="commands" role="listbox" aria-label="Commands">
-  {#if failed}
+  {#if failed && matches.length === 0}
     <div class="note">commands unavailable: {failed}</div>
   {:else if matches.length === 0}
     <div class="note">

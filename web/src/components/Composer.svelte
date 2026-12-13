@@ -8,6 +8,8 @@
   import FinderPopover from "./FinderPopover.svelte";
   import StateBar from "./StateBar.svelte";
   import { api, type ImagePart } from "../lib/api";
+  import { runBuiltin } from "../lib/builtins";
+  import { parseBuiltin } from "../lib/commands";
   import { NEW_SESSION, clearDraft, loadDraft, saveDraft } from "../lib/drafts";
   import { rail } from "../lib/rail.svelte";
   import { router } from "../lib/router.svelte";
@@ -200,6 +202,24 @@
       try {
         clearComposer();
         await api.bash(session.id, command);
+      } catch (err) {
+        toasts.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        sending = false;
+      }
+      return;
+    }
+
+    // pi-web's own /commands (clone, name, compact, export)
+    const builtin = images.length === 0 ? parseBuiltin(trimmed) : null;
+    if (builtin) {
+      if (!session.id) {
+        toasts.error(`/${builtin.name} needs a session — send a first message to create one.`);
+        return;
+      }
+      sending = true;
+      try {
+        if (await runBuiltin(builtin, session.id)) clearComposer();
       } catch (err) {
         toasts.error(err instanceof Error ? err.message : String(err));
       } finally {

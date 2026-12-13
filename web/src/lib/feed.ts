@@ -88,6 +88,43 @@ export interface RetryState {
   receivedAt: number;
 }
 
+// DialogRequest is an extension's select/confirm/input/editor question
+// waiting for the operator.
+export interface DialogRequest {
+  id: string;
+  method: "select" | "confirm" | "input" | "editor";
+  title: string;
+  message?: string;
+  options: string[];
+  placeholder?: string;
+  prefill?: string;
+  // wall-clock ms when pi auto-resolves it, if it has a timeout
+  deadline?: number;
+}
+
+const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
+
+function toDialog(ev: PiEvent, now: number): DialogRequest | null {
+  if (!ev.id || !ev.method || !DIALOG_METHODS.has(ev.method)) return null;
+  // confirm carries `message` as a plain string (unlike pi message events)
+  const message = (ev as { message?: unknown }).message;
+  return {
+    id: ev.id,
+    method: ev.method as DialogRequest["method"],
+    title: ev.title ?? "",
+    message: typeof message === "string" ? message : undefined,
+    options: Array.isArray(ev.options) ? ev.options.map(String) : [],
+    placeholder: ev.placeholder,
+    prefill: ev.prefill,
+    deadline: ev.timeout && ev.timeout > 0 ? now + ev.timeout : undefined,
+  };
+}
+
+function addDialog(view: SessionView, ev: PiEvent): void {
+  const d = toDialog(ev, Date.now());
+  if (d && !view.dialogs.some((x) => x.id === d.id)) view.dialogs.push(d);
+}
+
 export interface SessionView {
   id: string;
   cwd: string | null;
@@ -111,6 +148,7 @@ export interface SessionView {
   widgetsAbove: Record<string, string[]>;
   widgetsBelow: Record<string, string[]>;
   title: string | null;
+  dialogs: DialogRequest[];
 }
 
 export function emptyView(): SessionView {
@@ -135,6 +173,7 @@ export function emptyView(): SessionView {
     widgetsAbove: {},
     widgetsBelow: {},
     title: null,
+    dialogs: [],
   };
 }
 
@@ -246,6 +285,7 @@ export function applySnapshot(snap: Snapshot): SessionView {
   // never mutate the caller's snapshot object
   next.stats = snap.stats ? (JSON.parse(JSON.stringify(snap.stats)) as Stats) : null;
   for (const m of snap.messages?.messages ?? []) appendMessage(next, m);
+  for (const d of snap.dialogs ?? []) addDialog(next, d);
   return next;
 }
 
@@ -448,9 +488,15 @@ export function applyEvent(view: SessionView, ev: PiEvent): void {
         case "setTitle":
           view.title = ev.title ?? null;
           break;
+        case "select":
+        case "confirm":
+        case "input":
+        case "editor":
+          addDialog(view, ev);
+          break;
         default:
           // notify / set_editor_text are handled by the store layer (toast,
-          // composer); dialog methods are auto-cancelled server-side.
+          // composer).
           break;
       }
       break;
@@ -470,6 +516,12 @@ export function applyEvent(view: SessionView, ev: PiEvent): void {
       break;
     case "piweb_thinking":
       if (ev.level) view.thinkingLevel = ev.level;
+      break;
+    case "piweb_ui_resolved":
+      view.dialogs = view.dialogs.filter((d) => d.id !== ev.id);
+      break;
+    case "piweb_name":
+      if (ev.name) view.sessionName = ev.name;
       break;
     default:
       break;

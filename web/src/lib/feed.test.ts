@@ -213,3 +213,43 @@ describe("synthetic piweb events", () => {
     expect(v.items).toEqual([]);
   });
 });
+
+describe("extension dialogs", () => {
+  it("queues dialog requests once and drops them when resolved", () => {
+    const v = emptyView();
+    const ask = {
+      type: "extension_ui_request",
+      id: "d1",
+      method: "confirm",
+      title: "Run it?",
+      message: "details",
+      timeout: 5000,
+    } as unknown as Parameters<typeof applyEvent>[1];
+    applyEvent(v, ask);
+    applyEvent(v, ask);
+    expect(v.dialogs).toHaveLength(1);
+    expect(v.dialogs[0]).toMatchObject({ id: "d1", method: "confirm", title: "Run it?", message: "details" });
+    expect(v.dialogs[0].deadline).toBeGreaterThan(Date.now());
+    applyEvent(v, { type: "piweb_ui_resolved", id: "d1" });
+    expect(v.dialogs).toHaveLength(0);
+  });
+
+  it("ignores fire-and-forget methods and restores pending dialogs from a snapshot", () => {
+    const v = emptyView();
+    applyEvent(v, { type: "extension_ui_request", id: "n1", method: "notify" });
+    expect(v.dialogs).toHaveLength(0);
+    const snap = applySnapshot({
+      ...snapshot,
+      dialogs: [{ type: "extension_ui_request", id: "d2", method: "select", title: "pick", options: ["a", "b"] }],
+    });
+    expect(snap.dialogs).toEqual([expect.objectContaining({ id: "d2", method: "select", options: ["a", "b"] })]);
+  });
+});
+
+describe("piweb_name", () => {
+  it("renames the session", () => {
+    const v = applySnapshot(snapshot);
+    applyEvent(v, { type: "piweb_name", name: "renamed" });
+    expect(v.sessionName).toBe("renamed");
+  });
+});

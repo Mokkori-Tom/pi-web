@@ -66,6 +66,8 @@ export interface Snapshot {
   state?: SessionState;
   messages?: { messages?: Message[] };
   stats?: Stats | null;
+  // extension dialogs still waiting for an answer (raw extension_ui_request)
+  dialogs?: PiEvent[];
 }
 
 export interface CompactionResult {
@@ -122,11 +124,17 @@ export interface PiEvent {
   widgetPlacement?: string;
   title?: string;
   text?: string;
+  // dialog extension_ui_request (select/confirm/input/editor)
+  options?: string[];
+  placeholder?: string;
+  prefill?: string;
+  timeout?: number;
   // synthetic piweb_* events
   command?: string;
   model?: ModelRef;
   level?: string;
   entryId?: string;
+  name?: string;
 }
 
 // contentText flattens a message/tool content payload to plain text: a string

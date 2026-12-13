@@ -77,6 +77,12 @@ func TestHelperPiRPC(t *testing.T) {
 			Mode     string          `json:"mode"`
 			Enabled  bool            `json:"enabled"`
 			Images   json.RawMessage `json:"images"`
+			// compact / export_html / extension_ui_response
+			CustomInstructions string          `json:"customInstructions"`
+			OutputPath         string          `json:"outputPath"`
+			Value              json.RawMessage `json:"value"`
+			Confirmed          json.RawMessage `json:"confirmed"`
+			Cancelled          bool            `json:"cancelled"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &cmd); err != nil {
 			continue
@@ -109,6 +115,11 @@ func TestHelperPiRPC(t *testing.T) {
 			respond(cmd.ID, "set_thinking_level", map[string]any{"level": cmd.Level})
 		case "prompt":
 			respond(cmd.ID, "prompt", nil)
+			if cmd.Message == "ask" {
+				// Test hook: an extension asks the operator a question.
+				emit(map[string]any{"type": "extension_ui_request", "id": "dlg-ask", "method": "confirm", "title": "proceed?", "message": "details"})
+				continue
+			}
 			emit(map[string]any{"type": "agent_start"})
 			echo := "echo: " + cmd.Message
 			if len(cmd.Images) > 0 {
@@ -137,8 +148,22 @@ func TestHelperPiRPC(t *testing.T) {
 			})
 		case "fork":
 			respond(cmd.ID, "fork", map[string]any{"text": "first prompt", "cancelled": false})
+		case "clone":
+			// pi moves the running process onto the copy
+			sessionID += "-clone"
+			respond(cmd.ID, "clone", map[string]any{"cancelled": false})
+		case "export_html":
+			if err := os.WriteFile(cmd.OutputPath, []byte("<html>stub export</html>"), 0o644); err != nil {
+				emit(map[string]any{"type": "response", "id": cmd.ID, "command": cmd.Type, "success": false, "error": err.Error()})
+				continue
+			}
+			respond(cmd.ID, "export_html", map[string]any{"path": cmd.OutputPath})
 		case "compact":
-			respond(cmd.ID, "compact", map[string]any{"summary": "compacted", "tokensBefore": 100, "estimatedTokensAfter": 20})
+			summary := "compacted"
+			if cmd.CustomInstructions != "" {
+				summary += ": " + cmd.CustomInstructions
+			}
+			respond(cmd.ID, "compact", map[string]any{"summary": summary, "tokensBefore": 100, "estimatedTokensAfter": 20})
 		case "set_auto_compaction":
 			respond(cmd.ID, "set_auto_compaction", nil)
 		case "abort_retry":
@@ -158,7 +183,7 @@ func TestHelperPiRPC(t *testing.T) {
 			emit(map[string]any{"type": "extension_ui_request", "id": "dlg-1", "method": "confirm", "title": "sure?"})
 			respond(cmd.ID, "trigger_dialog", nil)
 		case "extension_ui_response":
-			emit(map[string]any{"type": "stub_dialog_result", "id": cmd.ID, "cancelled": true})
+			emit(map[string]any{"type": "stub_dialog_result", "id": cmd.ID, "cancelled": cmd.Cancelled, "confirmed": cmd.Confirmed, "value": cmd.Value})
 		case "exit":
 			respond(cmd.ID, "exit", nil)
 			return

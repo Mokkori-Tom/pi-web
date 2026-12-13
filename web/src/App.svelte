@@ -3,6 +3,7 @@
   // spine living inside the feed and the state bar inside the composer.
   // Routing decides the open session; overlays are app-local state.
   import Composer from "./components/Composer.svelte";
+  import DialogPrompt from "./components/DialogPrompt.svelte";
   import Feed from "./components/Feed.svelte";
   import FilePreview from "./components/FilePreview.svelte";
   import FilesPane from "./components/FilesPane.svelte";
@@ -131,6 +132,9 @@
           <TerminalPanel onClose={() => (termOpen = false)} />
         {/if}
         <div class="dock">
+          {#each session.view.dialogs as d (d.id)}
+            <DialogPrompt dialog={d} />
+          {/each}
           <Composer bind:this={composer} />
         </div>
       </div>
