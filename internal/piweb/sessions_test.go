@@ -60,3 +60,58 @@ func TestSummarizeTitle(t *testing.T) {
 		t.Errorf("whitespace not collapsed: %q", summarizeTitle("  hello\n  world "))
 	}
 }
+
+// TestListSessionsUsesSessionName asserts a /name rename (pi appends a
+// session_info entry anywhere in the file) becomes the listed title, follows
+// later renames incrementally, survives long lines, and falls back to the
+// first message when cleared.
+func TestListSessionsUsesSessionName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	appendLines := func(lines ...string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		for _, l := range lines {
+			if _, err := f.WriteString(l + "\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	title := func() string {
+		t.Helper()
+		sessions, err := listSessions(dir)
+		if err != nil || len(sessions) != 1 {
+			t.Fatalf("listSessions: %v, %d sessions", err, len(sessions))
+		}
+		return sessions[0].Title
+	}
+
+	appendLines(
+		`{"type":"session","id":"n1","cwd":"/w"}`,
+		`{"type":"message","message":{"role":"user","content":"first prompt"}}`,
+	)
+	if got := title(); got != "first prompt" {
+		t.Fatalf("unnamed title = %q", got)
+	}
+
+	// a tool result longer than the scan buffer, then the rename
+	long := `{"type":"message","message":{"role":"toolResult","content":"` + strings.Repeat("x", 200<<10) + `"}}`
+	appendLines(long, `{"type":"session_info","id":"i1","name":"my work"}`)
+	if got := title(); got != "my work" {
+		t.Fatalf("named title = %q", got)
+	}
+
+	appendLines(`{"type":"message","message":{"role":"user","content":"more"}}`, `{"type":"session_info","id":"i2","name":"renamed"}`)
+	if got := title(); got != "renamed" {
+		t.Fatalf("renamed title = %q", got)
+	}
+
+	appendLines(`{"type":"session_info","id":"i3","name":"  "}`)
+	if got := title(); got != "first prompt" {
+		t.Fatalf("cleared title = %q, want the first message", got)
+	}
+}

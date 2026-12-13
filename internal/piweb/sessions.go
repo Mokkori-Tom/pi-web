@@ -2,12 +2,16 @@ package piweb
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -51,6 +55,11 @@ func listSessions(dir string) ([]SessionInfo, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	seen := make(map[string]bool, len(out))
+	for _, info := range out {
+		seen[info.Path] = true
+	}
+	forgetSessionNames(seen)
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
 }
@@ -174,10 +183,86 @@ func readSessionInfo(path string) (SessionInfo, bool) {
 			}
 		}
 	}
+	// a name set with /name (here or in the TUI) wins, as in pi's own list
+	if name := latestSessionName(f, path, st.Size()); name != "" {
+		info.Title = name
+	}
 	if info.Title == "" {
 		info.Title = "(empty session)"
 	}
 	return info, true
+}
+
+// sessionNames remembers, per session file, how far it has been scanned for
+// session_info entries and the latest name seen. pi appends the entry when a
+// session is renamed, so it can sit anywhere in the file; files are
+// append-only, so each list only reads what was appended since the last one.
+// In memory only — nothing is written to disk.
+var sessionNames = struct {
+	sync.Mutex
+	m map[string]nameScan
+}{m: make(map[string]nameScan)}
+
+type nameScan struct {
+	offset int64 // end of the last complete line scanned
+	name   string
+}
+
+// latestSessionName returns the name from the last session_info entry in the
+// file ("" when unset or cleared). f may be at any position.
+func latestSessionName(f *os.File, path string, size int64) string {
+	sessionNames.Lock()
+	c := sessionNames.m[path]
+	sessionNames.Unlock()
+	if c.offset > size {
+		c = nameScan{} // rewritten or truncated: start over
+	}
+	if c.offset == size {
+		return c.name
+	}
+	if _, err := f.Seek(c.offset, io.SeekStart); err != nil {
+		return c.name
+	}
+	r := bufio.NewReaderSize(io.LimitReader(f, size-c.offset), 64<<10)
+	pos := c.offset
+	long := false // inside a line longer than the buffer; never a session_info
+	for {
+		chunk, err := r.ReadSlice('\n')
+		pos += int64(len(chunk))
+		if errors.Is(err, bufio.ErrBufferFull) {
+			long = true
+			continue
+		}
+		if err != nil {
+			break // EOF: a trailing partial line is rescanned next time
+		}
+		if !long && bytes.Contains(chunk, []byte(`"session_info"`)) {
+			var entry struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(chunk, &entry) == nil && entry.Type == "session_info" {
+				c.name = strings.TrimSpace(entry.Name)
+			}
+		}
+		long = false
+		c.offset = pos
+	}
+	sessionNames.Lock()
+	sessionNames.m[path] = c
+	sessionNames.Unlock()
+	return c.name
+}
+
+// forgetSessionNames drops cached scans for files no longer listed.
+func forgetSessionNames(seen map[string]bool) {
+	sessionNames.Lock()
+	for path := range sessionNames.m {
+		if !seen[path] {
+			delete(sessionNames.m, path)
+		}
+	}
+	sessionNames.Unlock()
 }
 
 // userMessageText extracts plain text from a user message content field,
