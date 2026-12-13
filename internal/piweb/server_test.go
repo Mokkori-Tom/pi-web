@@ -903,6 +903,66 @@ func TestBroadcastStreamingSettleSignals(t *testing.T) {
 	}
 }
 
+// TestBroadcastSignalsBusyFlips asserts the supervisor's change signal fires
+// when a turn starts or settles, and not on events that leave it unchanged.
+func TestBroadcastSignalsBusyFlips(t *testing.T) {
+	sv := &supervisor{changeCh: make(chan struct{})}
+	s := &session{subs: map[chan []byte]struct{}{}, onBusyChange: sv.signalChange}
+	fired := func() bool {
+		select {
+		case <-sv.changeCh:
+			return true
+		default:
+			return false
+		}
+	}
+
+	ch := sv.changeSignal()
+	s.broadcast([]byte(`{"type":"agent_start"}`))
+	select {
+	case <-ch:
+	default:
+		t.Fatal("agent_start should signal a change")
+	}
+	s.broadcast([]byte(`{"type":"message_update"}`))
+	if fired() {
+		t.Fatal("a non-flipping event should not signal")
+	}
+	ch = sv.changeSignal()
+	s.broadcast([]byte(`{"type":"agent_end"}`))
+	select {
+	case <-ch:
+	default:
+		t.Fatal("agent_end should signal a change")
+	}
+}
+
+// TestSessionChangesStreamsOnCreate asserts the change stream emits when a
+// new session goes live.
+func TestSessionChangesStreamsOnCreate(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	stream, err := http.Get(ts.URL + "/api/sessions-changes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	if ct := stream.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("unexpected content type %q", ct)
+	}
+
+	resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create session: status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	events := readSSE(t, stream, 1, 10*time.Second)
+	if len(events) == 0 || events[0].name != "changed" {
+		t.Fatalf("expected a changed event, got %+v", events)
+	}
+}
+
 type sseEvent struct {
 	name string
 	data string

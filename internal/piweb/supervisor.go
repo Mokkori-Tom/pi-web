@@ -44,6 +44,8 @@ type session struct {
 	// recycleWhenSettled marks a mid-turn child to be closed once its turn
 	// settles, so it respawns on a freshly upgraded pi.
 	recycleWhenSettled bool
+	// onBusyChange runs (without s.mu held) when streaming flips.
+	onBusyChange func()
 }
 
 func (s *session) subscribe() chan []byte {
@@ -75,6 +77,7 @@ func (s *session) broadcast(raw []byte) {
 
 	var recycle bool
 	s.mu.Lock()
+	wasStreaming := s.streaming
 	switch head.Type {
 	case "agent_start", "turn_start":
 		s.streaming = true
@@ -97,7 +100,13 @@ func (s *session) broadcast(raw []byte) {
 		}
 	}
 	rpc := s.rpc
+	flipped := s.streaming != wasStreaming
+	onBusyChange := s.onBusyChange
 	s.mu.Unlock()
+
+	if flipped && onBusyChange != nil {
+		onBusyChange()
+	}
 
 	// Close after releasing the lock and after subscribers have seen the
 	// settle event: their SSE streams drop, the browser reconnects, and the
@@ -138,6 +147,9 @@ type supervisor struct {
 	// liveCh is closed and replaced whenever a child spawns, so cold event
 	// streams can promote themselves to live without polling.
 	liveCh chan struct{}
+	// changeCh is closed and replaced whenever the live/busy set may have
+	// changed, so the session list can refresh without polling.
+	changeCh chan struct{}
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -148,6 +160,7 @@ func newSupervisor(cfg Config) *supervisor {
 		cfg:      cfg,
 		sessions: make(map[string]*session),
 		liveCh:   make(chan struct{}),
+		changeCh: make(chan struct{}),
 		stop:     make(chan struct{}),
 	}
 	sv.wg.Add(1)
@@ -207,6 +220,7 @@ func (sv *supervisor) spawn(ctx context.Context, sessionRef, workDir string) (*s
 	s.file = st.SessionFile
 	s.mu.Lock()
 	s.streaming = st.IsStreaming
+	s.onBusyChange = sv.signalChange
 	s.mu.Unlock()
 	return s, nil
 }
@@ -247,6 +261,27 @@ func (sv *supervisor) liveSignal() <-chan struct{} {
 func (sv *supervisor) signalLiveLocked() {
 	close(sv.liveCh)
 	sv.liveCh = make(chan struct{})
+	sv.signalChangeLocked()
+}
+
+// changeSignal returns a channel that is closed the next time a session
+// spawns, exits, or starts or settles a turn.
+func (sv *supervisor) changeSignal() <-chan struct{} {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	return sv.changeCh
+}
+
+func (sv *supervisor) signalChange() {
+	sv.mu.Lock()
+	sv.signalChangeLocked()
+	sv.mu.Unlock()
+}
+
+// signalChangeLocked wakes session-list watchers. Callers hold sv.mu.
+func (sv *supervisor) signalChangeLocked() {
+	close(sv.changeCh)
+	sv.changeCh = make(chan struct{})
 }
 
 // get returns the live session for id, starting a pi child resuming that
@@ -345,6 +380,9 @@ func (sv *supervisor) reapIdle() {
 			delete(sv.sessions, id)
 		}
 	}
+	if len(victims) > 0 {
+		sv.signalChangeLocked()
+	}
 	sv.mu.Unlock()
 	for _, s := range victims {
 		s.rpc.close()
@@ -371,6 +409,9 @@ func (sv *supervisor) recycleIdle() {
 		s.mu.Unlock()
 		victims = append(victims, s)
 		delete(sv.sessions, id)
+	}
+	if len(victims) > 0 {
+		sv.signalChangeLocked()
 	}
 	sv.mu.Unlock()
 	for _, s := range victims {

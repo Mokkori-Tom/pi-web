@@ -130,9 +130,6 @@ function readPrefs(): Record<string, GroupPref> {
   return {};
 }
 
-const IDLE_POLL_MS = 30000;
-const BUSY_POLL_MS = 3000;
-
 class Rail {
   groups = $state<ProjectGroup[]>([]);
   error = $state<string | null>(null);
@@ -141,7 +138,8 @@ class Rail {
   // transient per-page "…more" expansions; not worth persisting
   showAll = $state<Record<string, boolean>>({});
   #timer: number | undefined;
-  #running = false;
+  #debounce: number | undefined;
+  #changes: EventSource | undefined;
 
   // setGroup records an explicit choice, flipping the currently shown state.
   setGroup(cwd: string, pref: GroupPref): void {
@@ -161,28 +159,45 @@ class Rail {
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err);
     }
-    this.#schedule();
   }
 
-  // #schedule polls fast while any turn runs so the pulse stops near when the
-  // turn does (including sessions not open here), and slowly otherwise.
-  #schedule(): void {
-    if (!this.#running) return;
-    clearTimeout(this.#timer);
-    const busy = this.groups.some((g) => g.sessions.some((s) => s.busy));
-    this.#timer = window.setTimeout(() => this.refresh(), busy ? BUSY_POLL_MS : IDLE_POLL_MS);
-  }
-
-  // start polls (live/busy flags change server-side) and refreshes on focus.
+  // start listens for live/busy changes pushed by the server, keeps a slow
+  // poll for anything the push misses (titles, new files), and refreshes on
+  // focus.
   start(): void {
-    this.#running = true;
     this.refresh();
+    this.#timer = window.setInterval(() => this.refresh(), 30000);
     window.addEventListener("focus", () => this.refresh());
+    this.#listen();
+    // background tabs drop the stream: browsers cap open connections per
+    // host, and several tabs each holding two streams would starve requests
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        this.#changes?.close();
+        this.#changes = undefined;
+      } else {
+        this.#listen();
+      }
+    });
+  }
+
+  #listen(): void {
+    if (this.#changes || document.hidden) return;
+    this.#changes = new EventSource("/api/sessions-changes");
+    // a burst (turn_end then turn_start) collapses into one fetch
+    this.#changes.addEventListener("changed", () => {
+      clearTimeout(this.#debounce);
+      this.#debounce = window.setTimeout(() => this.refresh(), 200);
+    });
+    // on (re)connect, catch up on whatever changed while not listening
+    this.#changes.addEventListener("open", () => this.refresh());
   }
 
   stop(): void {
-    this.#running = false;
-    clearTimeout(this.#timer);
+    if (this.#timer !== undefined) clearInterval(this.#timer);
+    clearTimeout(this.#debounce);
+    this.#changes?.close();
+    this.#changes = undefined;
   }
 }
 

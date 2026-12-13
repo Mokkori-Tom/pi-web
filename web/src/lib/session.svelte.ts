@@ -28,7 +28,6 @@ export class SessionStore {
 
   // Side-channels for events that land outside the feed.
   onExternalChange: (() => void) | null = null; // piweb_fork → refresh the rail
-  onStreamingChange: (() => void) | null = null; // turn start/settle → refresh the rail dot
   onSetEditorText: ((text: string) => void) | null = null; // extension set_editor_text
 
   #es: EventSource | null = null;
@@ -75,7 +74,6 @@ export class SessionStore {
         this.onSetEditorText?.(ev.text);
       }
     }
-    if (wasStreaming !== this.view.streaming) this.onStreamingChange?.();
     if (wasStreaming && !this.view.streaming && document.hidden && prefs.settleSound) {
       settlePing();
     }

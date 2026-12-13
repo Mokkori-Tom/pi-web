@@ -71,6 +71,7 @@ func newServer(cfg Config, sv *supervisor, upd *updater, pi *piManager, tm *term
 	s.mux.HandleFunc("GET /version", s.handleVersion)
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/sessions", s.handleCreateSession)
+	s.mux.HandleFunc("GET /api/sessions-changes", s.handleSessionChanges)
 	s.mux.HandleFunc("GET /api/sessions/{id}/events", s.handleEvents)
 	s.mux.HandleFunc("POST /api/sessions/{id}/message", s.handleMessage)
 	s.mux.HandleFunc("POST /api/sessions/{id}/abort", s.handleAbort)
@@ -158,6 +159,36 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		sessions[i].Busy = busy
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+// handleSessionChanges streams a bare "changed" event whenever a session
+// spawns, exits, or starts or settles a turn, so the rail can refresh its
+// live/busy dots at once instead of on its slow poll. It carries no state;
+// clients re-fetch /api/sessions.
+func (s *server) handleSessionChanges(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		httpError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
+		return
+	}
+	writeSSEHeaders(w)
+	fl.Flush()
+
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		changed := s.sv.changeSignal()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		case <-changed:
+			writeSSE(w, "changed", []byte("{}"))
+			fl.Flush()
+		}
+	}
 }
 
 func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {

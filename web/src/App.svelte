@@ -36,7 +36,6 @@
   $effect(() => {
     rail.start();
     session.onExternalChange = () => rail.refresh();
-    session.onStreamingChange = () => rail.refresh();
     return () => {
       rail.stop();
       session.close();
