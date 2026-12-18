@@ -10,11 +10,13 @@
 @import "@fontsource/ibm-plex-mono/600.css";
 @import "@fontsource-variable/literata/opsz.css";
 @import "@fontsource-variable/literata/opsz-italic.css";
+@import "@fontsource-variable/hanken-grotesk/wght.css";
 
 :root {
   /* type */
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --font-prose: "Literata Variable", Georgia, serif;
+  --font-display: "Hanken Grotesk Variable", system-ui, sans-serif; /* prose headings */
 
   --text-xs: 0.6875rem; /* 11px — labels, telemetry */
   --text-sm: 0.78125rem; /* 12.5px — dense mono, tool output */
@@ -45,8 +47,8 @@
   --ink-faint: #8c897e;
   --border: #c9c5ba;
   --border-strong: #a8a598;
-  --live: #0d7367;
-  --live-ink: #0a5b51;
+  --live: #c15f3c;
+  --live-ink: #8f3c1e;
   --err: #a83a2c;
   --warn: #8f610c;
   --ok: #436b3b;
@@ -67,8 +69,8 @@
   --ink-faint: #6e6c63;
   --border: #383d45;
   --border-strong: #4b515b;
-  --live: #43bfae;
-  --live-ink: #5fd2c2;
+  --live: #d97757;
+  --live-ink: #eb9f84;
   --err: #e06c58;
   --warn: #d3a04a;
   --ok: #83ae6f;

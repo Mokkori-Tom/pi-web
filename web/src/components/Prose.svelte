@@ -41,7 +41,7 @@
     margin: 0 0 0.8em;
   }
   .prose :global(:is(h1, h2, h3, h4, h5, h6)) {
-    font-family: var(--font-prose);
+    font-family: var(--font-display);
     font-weight: 650;
     line-height: 1.3;
     margin: 1.3em 0 0.5em;
