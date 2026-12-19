@@ -1328,8 +1328,10 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	collapseThinking := s.collapseThinking
 	s.prefsMu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"collapseThinking": collapseThinking,
-		"transcribe":       s.cfg.STTURL != "",
+		"collapseThinking":  collapseThinking,
+		"transcribe":        s.cfg.STTURL != "",
+		"transcribeSilence": s.cfg.STTSilence.Seconds(),
+		"transcribeMax":     s.cfg.STTMax.Seconds(),
 	})
 }
 

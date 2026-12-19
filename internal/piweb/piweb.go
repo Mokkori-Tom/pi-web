@@ -65,6 +65,10 @@ type Config struct {
 	// STTLanguage is the language field sent with each clip (ISO 639-1);
 	// empty leaves detection to the server.
 	STTLanguage string
+	// STTSilence and STTMax end a composer recording left running: after that
+	// much silence, or at that length. 0 disables either.
+	STTSilence time.Duration
+	STTMax     time.Duration
 }
 
 // Main is the pi-web entry point. It returns a process exit code.
@@ -88,6 +92,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	autoUpdate := fs.Bool("auto-update", false, "apply newer releases automatically (seeds the persisted UI toggle)")
 	sttLanguage := fs.String("stt-language", "ja", "language sent to the speech-to-text server with each clip (ISO 639-1); empty lets the server detect it")
 	sttURL := fs.String("stt-url", "", "speech-to-text server base URL for the composer mic (OpenAI /v1/audio/transcriptions); empty disables it")
+	sttSilence := fs.Duration("stt-silence", 15*time.Second, "stop a mic recording after this much silence (0 disables)")
+	sttMax := fs.Duration("stt-max", 5*time.Minute, "stop a mic recording at this length (0 disables)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -111,6 +117,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		TerminalDir:    defaultTerminalDir(),
 		STTURL:         strings.TrimRight(*sttURL, "/"),
 		STTLanguage:    *sttLanguage,
+		STTSilence:     *sttSilence,
+		STTMax:         *sttMax,
 	}
 	if cfg.Workspace == "" {
 		wd, err := os.Getwd()

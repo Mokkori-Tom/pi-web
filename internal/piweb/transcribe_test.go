@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTranscribeTestServer(t *testing.T, sttURL string, language ...string) *httptest.Server {
@@ -200,5 +201,20 @@ func TestSettingsReportTranscribe(t *testing.T) {
 		if out["transcribe"] != tc.want {
 			t.Fatalf("stt-url %q: transcribe = %v", tc.url, out["transcribe"])
 		}
+	}
+}
+
+func TestSettingsReportAutoStop(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.STTSilence = 1500 * time.Millisecond
+	cfg.STTMax = 5 * time.Minute
+	sv := newSupervisor(cfg)
+	t.Cleanup(sv.closeAll)
+	rec := httptest.NewRecorder()
+	newServer(cfg, sv, newUpdater(cfg, testWriter{t}), newTestPiManager(t, cfg, sv), newTestTerminalManager(t)).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	want := `"transcribeMax":300,"transcribeSilence":1.5`
+	if !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("settings = %s, want it to contain %s", rec.Body, want)
 	}
 }

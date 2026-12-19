@@ -5,12 +5,14 @@
   // as chips, drafts persist per session. The state bar and the send/stop
   // buttons live in a footer strip inside the same box. When the server has a
   // speech-to-text relay, a mic button dictates into the caret (never sends),
-  // showing a live preview of what is heard while it records.
+  // showing a live preview of what is heard while it records; it also stops by
+  // itself after a silence or at a length limit.
   import CommandPopover from "./CommandPopover.svelte";
   import FinderPopover from "./FinderPopover.svelte";
   import StateBar from "./StateBar.svelte";
   import { api, type ImagePart } from "../lib/api";
   import { appSettings } from "../lib/app-settings.svelte";
+  import type { StopReason } from "../lib/autostop";
   import { Dictation, insertDictation } from "../lib/dictation";
   import { runBuiltin } from "../lib/builtins";
   import { parseBuiltin } from "../lib/commands";
@@ -38,6 +40,9 @@
   // dictation: idle -> recording -> transcribing -> idle
   let mic = $state<"idle" | "recording" | "transcribing">("idle");
   let heard = $state("");
+  let stoppingIn = $state<number | null>(null);
+  let composer = $state<HTMLDivElement | null>(null);
+  let composing = false;
   const dictation = new Dictation();
 
   // finder state: the "@token" under the caret
@@ -163,32 +168,65 @@
     if (mic === "idle") {
       try {
         heard = "";
-        await dictation.start((t) => (heard = t));
+        stoppingIn = null;
+        await dictation.start({
+          limits: appSettings.dictationLimits,
+          onPreview: (t) => (heard = t),
+          onCountdown: (s) => (stoppingIn = s),
+          onAutoStop: finishDictation,
+        });
         mic = "recording";
       } catch (err) {
         toasts.error(err instanceof Error ? err.message : String(err));
       }
       return;
     }
+    await finishDictation();
+  }
+
+  function autoStopNote(reason: StopReason): string {
+    const { silenceMs, maxMs } = appSettings.dictationLimits;
+    return reason === "silence"
+      ? `Mic stopped after ${silenceMs / 1000} s of silence.`
+      : `Mic stopped at the ${maxMs / 1000} s limit.`;
+  }
+
+  async function finishDictation(auto?: StopReason): Promise<void> {
+    if (mic !== "recording") return;
     mic = "transcribing";
+    stoppingIn = null;
+    const note = auto ? autoStopNote(auto) + " " : "";
     // the caret where dictation lands is read when the clip comes back, so
     // edits made while transcribing are respected
     try {
-      const spoken = await dictation.stop();
+      const spoken = await dictation.stop(!!auto);
       if (!spoken.trim()) {
-        toasts.show("No speech recognized.", "warning");
+        toasts.show(note + "No speech recognized.", "warning");
         return;
+      }
+      // an automatic stop can land mid-IME; rewriting the text then would
+      // break the composition
+      if (composing) {
+        await new Promise((resolve) => textarea?.addEventListener("compositionend", resolve, { once: true }));
+        await new Promise((resolve) => setTimeout(resolve));
       }
       const caret = textarea?.selectionStart ?? text.length;
       const next = insertDictation(text, caret, spoken);
       text = next.text;
+      if (auto) toasts.show(note + "Text inserted, not sent.");
+      // an automatic stop must not pull the keyboard out of a terminal or
+      // dialog the operator has moved on to
+      const active = document.activeElement;
+      const focus = !auto || !active || active === document.body || !!composer?.contains(active);
       queueMicrotask(() => {
-        textarea?.focus();
-        textarea?.setSelectionRange(next.caret, next.caret);
+        if (focus) {
+          textarea?.focus();
+          textarea?.setSelectionRange(next.caret, next.caret);
+        }
         onInput();
       });
     } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
+      toasts.error(note + (err instanceof Error ? err.message : String(err)));
     } finally {
       mic = "idle";
       heard = "";
@@ -359,6 +397,7 @@
 </script>
 
 <div
+  bind:this={composer}
   class="composer"
   class:drag={dragOver}
   ondragover={(e) => {
@@ -408,7 +447,11 @@
   <div class="box">
     {#if mic !== "idle"}
       <div class="heard" aria-live="polite">
-        <span class="heard-tag">{mic === "recording" ? "● listening" : "… finishing"}</span>
+        <span class="heard-tag">{mic !== "recording"
+            ? "… finishing"
+            : stoppingIn === null
+              ? "● listening"
+              : `● stopping in ${stoppingIn}`}</span>
         <span class="heard-text" class:empty={!heard}>{heard || "speak — text appears here as it is heard"}</span>
       </div>
     {/if}
@@ -424,6 +467,8 @@
         disabled={!session.pending && !session.id}
         oninput={onInput}
         onkeydown={onKeydown}
+        oncompositionstart={() => (composing = true)}
+        oncompositionend={() => (composing = false)}
         onpaste={onPaste}
         onclick={syncFinder}
         onkeyup={(e) => {

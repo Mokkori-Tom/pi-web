@@ -134,6 +134,9 @@ export interface AppSettings {
   collapseThinking: boolean;
   // read-only: true when pi-web was started with -stt-url
   transcribe?: boolean;
+  // read-only: when a recording stops by itself, in seconds; 0 is never
+  transcribeSilence?: number;
+  transcribeMax?: number;
 }
 
 export interface CreateSessionBody {

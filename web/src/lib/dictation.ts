@@ -3,10 +3,14 @@
 // While recording, the audio so far is re-sent every PREVIEW_MS as a partial
 // so the operator sees what is being heard; the inserted text always comes
 // from one final pass over the whole clip, so previews cost no accuracy.
+// A recording left running ends itself; see autostop.ts.
 
 import { api } from "./api";
+import { AutoStop, type AutoStopLimits, type StopReason } from "./autostop";
+import { LevelMeter } from "./level-meter";
 
 const PREVIEW_MS = 1500;
+const METER_MS = 200;
 const SENTENCE_END = /[。、．，！？!?.,;:…・」』）)\]\s]/;
 
 // Space only between two ASCII words; Japanese and other unspaced scripts
@@ -47,17 +51,28 @@ function pickMimeType(): string {
   return "";
 }
 
+export interface DictationOptions {
+  limits: AutoStopLimits;
+  onPreview: (text: string) => void;
+  // seconds until an automatic stop, null while none is near
+  onCountdown: (seconds: number | null) => void;
+  // the recording should end now; the caller calls stop()
+  onAutoStop: (reason: StopReason) => void;
+}
+
 export class Dictation {
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
   private previewBusy = false;
   private onPreview: ((text: string) => void) | null = null;
+  private autoStop: AutoStop | null = null;
+  private endWatch: (() => void) | null = null;
 
   static available(): boolean {
     return !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
   }
 
-  async start(onPreview?: (text: string) => void): Promise<void> {
+  async start(opts: DictationOptions): Promise<void> {
     if (!Dictation.available()) {
       // browsers only grant the mic on https or localhost
       throw new Error("Microphone unavailable: open pi-web over localhost or https.");
@@ -66,7 +81,7 @@ export class Dictation {
     const mimeType = pickMimeType();
     this.chunks = [];
     this.previewBusy = false;
-    this.onPreview = onPreview ?? null;
+    this.onPreview = opts.onPreview;
     const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
     this.recorder = rec;
     rec.ondataavailable = (e) => {
@@ -76,6 +91,27 @@ export class Dictation {
     // timeslice chunks concatenated from the first one form a playable file
     // (webm/ogg), so the clip so far can be transcribed while recording
     rec.start(PREVIEW_MS);
+    this.watch(stream, opts);
+  }
+
+  private watch(stream: MediaStream, opts: DictationOptions): void {
+    const autoStop = new AutoStop(opts.limits);
+    const meter = opts.limits.silenceMs > 0 ? LevelMeter.open(stream) : null;
+    const startedAt = performance.now();
+    const timer = setInterval(() => {
+      for (const db of meter?.read() ?? []) autoStop.push(db);
+      const { stop, secondsLeft } = autoStop.check(performance.now() - startedAt);
+      opts.onCountdown(secondsLeft);
+      if (!stop) return;
+      this.endWatch?.();
+      opts.onAutoStop(stop);
+    }, METER_MS);
+    this.autoStop = autoStop;
+    this.endWatch = () => {
+      clearInterval(timer);
+      meter?.close();
+      this.endWatch = null;
+    };
   }
 
   // one preview in flight at a time; a slow server just previews less often
@@ -97,18 +133,24 @@ export class Dictation {
   }
 
   // Stops recording and returns the transcript ("" when nothing was said).
-  async stop(): Promise<string> {
+  // An automatic stop skips the server when no voice was ever heard: speech
+  // models tend to invent text for silence.
+  async stop(auto = false): Promise<string> {
     const rec = this.recorder;
     if (!rec) return "";
     this.recorder = null;
     this.onPreview = null;
-    const stopped = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
-    rec.stop();
-    await stopped;
+    this.endWatch?.();
+    // already inactive when the browser took the mic away; no onstop follows
+    if (rec.state !== "inactive") {
+      const stopped = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
+      rec.stop();
+      await stopped;
+    }
     rec.stream.getTracks().forEach((t) => t.stop());
     const clip = new Blob(this.chunks, { type: rec.mimeType || "audio/webm" });
     this.chunks = [];
-    if (clip.size === 0) return "";
+    if (clip.size === 0 || (auto && !this.autoStop?.mayHaveVoice())) return "";
     return (await api.transcribe(clip)).text;
   }
 
@@ -116,6 +158,7 @@ export class Dictation {
     const rec = this.recorder;
     this.recorder = null;
     this.onPreview = null;
+    this.endWatch?.();
     this.chunks = [];
     if (!rec) return;
     rec.onstop = () => rec.stream.getTracks().forEach((t) => t.stop());
