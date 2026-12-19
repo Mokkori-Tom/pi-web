@@ -9,10 +9,13 @@ import (
 	"testing"
 )
 
-func newTranscribeTestServer(t *testing.T, sttURL string) *httptest.Server {
+func newTranscribeTestServer(t *testing.T, sttURL string, language ...string) *httptest.Server {
 	t.Helper()
 	cfg := helperConfig(t)
 	cfg.STTURL = sttURL
+	if len(language) > 0 {
+		cfg.STTLanguage = language[0]
+	}
 	sv := newSupervisor(cfg)
 	t.Cleanup(sv.closeAll)
 	pi := newTestPiManager(t, cfg, sv)
@@ -36,30 +39,98 @@ func postAudio(t *testing.T, url string) (int, map[string]any) {
 }
 
 func TestTranscribeRelaysAudioAndText(t *testing.T) {
-	var gotPath, gotType, gotBody string
+	var gotPath, gotFile, gotFileName, gotFileType string
 	var gotLength int64
+	gotFields := map[string]string{}
 	stt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		gotPath, gotType, gotBody, gotLength = r.URL.Path, r.Header.Get("Content-Type"), string(b), r.ContentLength
+		gotPath, gotLength = r.URL.Path, r.ContentLength
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("upstream body is not multipart: %v", err)
+			return
+		}
+		for k, v := range r.MultipartForm.Value {
+			gotFields[k] = v[0]
+		}
+		f, fh, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("no file part: %v", err)
+			return
+		}
+		b, _ := io.ReadAll(f)
+		gotFile, gotFileName, gotFileType = string(b), fh.Filename, fh.Header.Get("Content-Type")
 		w.Write([]byte(`{"text":"kapitsaでQwen4が動いてるか確認して","duration":4.0}`))
 	}))
 	defer stt.Close()
-	ts := newTranscribeTestServer(t, stt.URL)
+	ts := newTranscribeTestServer(t, stt.URL, "ja")
 
 	code, out := postAudio(t, ts.URL)
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, out)
 	}
-	if gotPath != "/v1/audio/transcriptions" || gotType != "audio/webm;codecs=opus" || gotBody != "OPUSDATA" {
-		t.Fatalf("upstream got path=%q type=%q body=%q", gotPath, gotType, gotBody)
+	if gotPath != "/v1/audio/transcriptions" {
+		t.Fatalf("upstream path = %q", gotPath)
+	}
+	// OpenAI's form: the clip in "file" with its type kept, plus the
+	// standard fields whisper-server and friends read
+	if gotFile != "OPUSDATA" || gotFileName != "clip.webm" || gotFileType != "audio/webm;codecs=opus" {
+		t.Fatalf("file part = %q name=%q type=%q", gotFile, gotFileName, gotFileType)
+	}
+	want := map[string]string{"model": "whisper-1", "response_format": "json", "language": "ja"}
+	if len(gotFields) != len(want) {
+		t.Fatalf("fields = %v", gotFields)
+	}
+	for k, v := range want {
+		if gotFields[k] != v {
+			t.Fatalf("fields = %v", gotFields)
+		}
 	}
 	// a sized body, not chunked: simple servers read Content-Length only
-	if gotLength != int64(len("OPUSDATA")) {
+	if gotLength <= 0 {
 		t.Fatalf("upstream Content-Length = %d", gotLength)
 	}
 	// exact wire shape: only the text is passed back
 	if len(out) != 1 || out["text"] != "kapitsaでQwen4が動いてるか確認して" {
 		t.Fatalf("reply = %v", out)
+	}
+}
+
+func TestTranscribeOmitsEmptyLanguage(t *testing.T) {
+	var fields map[string][]string
+	stt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err == nil {
+			fields = r.MultipartForm.Value
+		}
+		w.Write([]byte(`{"text":"x"}`))
+	}))
+	defer stt.Close()
+	ts := newTranscribeTestServer(t, stt.URL, "")
+
+	if code, out := postAudio(t, ts.URL); code != http.StatusOK {
+		t.Fatalf("status %d: %v", code, out)
+	}
+	if _, ok := fields["language"]; ok || fields["model"] == nil {
+		t.Fatalf("fields = %v", fields)
+	}
+}
+
+func TestTranscriptionFormFileNames(t *testing.T) {
+	for typ, name := range map[string]string{
+		"audio/mp4":               "clip.m4a",
+		"audio/ogg;codecs=opus":   "clip.ogg",
+		"audio/wav":               "clip.wav",
+		"":                        "clip.bin",
+		"application/x-something": "clip.bin",
+	} {
+		body, ctype, err := transcriptionForm([]byte("A"), typ, "ja")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", ctype)
+		_, fh, err := req.FormFile("file")
+		if err != nil || fh.Filename != name {
+			t.Fatalf("%q: file %v err %v", typ, fh, err)
+		}
 	}
 }
 

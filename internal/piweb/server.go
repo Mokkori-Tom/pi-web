@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1361,12 +1364,17 @@ func (s *server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		// as throwaway (no logging, no keeping)
 		target += "?partial=1"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(clip))
+	body, ctype, err := transcriptionForm(clip, r.Header.Get("Content-Type"), s.cfg.STTLanguage)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err)
 		return
 	}
-	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	req.Header.Set("Content-Type", ctype)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, fmt.Errorf("speech-to-text server: %w", err))
@@ -1400,6 +1408,55 @@ func (s *server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"text": out.Text})
+}
+
+// transcriptionForm wraps a clip in the multipart form of OpenAI's
+// /v1/audio/transcriptions (file, model, language, response_format), the
+// shape whisper.cpp's whisper-server and other compatible servers require.
+func transcriptionForm(clip []byte, audioType, language string) ([]byte, string, error) {
+	if audioType == "" {
+		audioType = "application/octet-stream"
+	}
+	ext := "bin"
+	if mt, _, err := mime.ParseMediaType(audioType); err == nil {
+		switch mt {
+		case "audio/webm", "video/webm":
+			ext = "webm"
+		case "audio/mp4", "video/mp4", "audio/x-m4a", "audio/m4a":
+			ext = "m4a"
+		case "audio/ogg":
+			ext = "ogg"
+		case "audio/wav", "audio/x-wav", "audio/wave":
+			ext = "wav"
+		case "audio/mpeg":
+			ext = "mp3"
+		}
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", `form-data; name="file"; filename="clip.`+ext+`"`)
+	h.Set("Content-Type", audioType)
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := part.Write(clip); err != nil {
+		return nil, "", err
+	}
+	fields := [][2]string{{"model", "whisper-1"}, {"response_format", "json"}}
+	if language != "" {
+		fields = append(fields, [2]string{"language", language})
+	}
+	for _, f := range fields {
+		if err := mw.WriteField(f[0], f[1]); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), mw.FormDataContentType(), nil
 }
 
 func (s *server) handleSetSettings(w http.ResponseWriter, r *http.Request) {

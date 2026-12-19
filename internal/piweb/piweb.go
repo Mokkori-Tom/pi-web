@@ -62,6 +62,9 @@ type Config struct {
 	// http://host:8124) that /api/transcribe relays audio to; empty hides the
 	// composer's mic button.
 	STTURL string
+	// STTLanguage is the language field sent with each clip (ISO 639-1);
+	// empty leaves detection to the server.
+	STTLanguage string
 }
 
 // Main is the pi-web entry point. It returns a process exit code.
@@ -83,6 +86,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	updateURL := fs.String("update-url", DefaultUpdateURL, "release metadata URL polled for updates")
 	updateInterval := fs.Duration("update-interval", DefaultUpdateInterval, "update check interval (0 disables the background check loop)")
 	autoUpdate := fs.Bool("auto-update", false, "apply newer releases automatically (seeds the persisted UI toggle)")
+	sttLanguage := fs.String("stt-language", "ja", "language sent to the speech-to-text server with each clip (ISO 639-1); empty lets the server detect it")
 	sttURL := fs.String("stt-url", "", "speech-to-text server base URL for the composer mic (OpenAI /v1/audio/transcriptions); empty disables it")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -106,6 +110,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		SettingsPath:   defaultSettingsPath(),
 		TerminalDir:    defaultTerminalDir(),
 		STTURL:         strings.TrimRight(*sttURL, "/"),
+		STTLanguage:    *sttLanguage,
 	}
 	if cfg.Workspace == "" {
 		wd, err := os.Getwd()
