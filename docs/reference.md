@@ -14,6 +14,7 @@ and how to run it; everything else lives here.
 | `--update-url` | latest `release.json` | Release metadata URL polled for updates |
 | `--update-interval` | `6h` | Update check interval (`0` disables the background check loop) |
 | `--auto-update` | `false` | Apply newer releases automatically (seeds the persisted UI toggle) |
+| `--stt-url` | empty | Speech-to-text server base URL (OpenAI-compatible `/v1/audio/transcriptions`) for the composer's mic button; empty hides the button |
 | `--version` | | Print version and exit |
 
 ## Security model
@@ -66,8 +67,9 @@ accounts, cookies, or TLS.
 | `POST /api/terminals/{id}/input` | Write keystrokes to the terminal PTY (`{data}`) |
 | `POST /api/terminals/{id}/resize` | Resize the terminal PTY (`{cols, rows}`) |
 | `DELETE /api/terminals/{id}` | SIGTERM the terminal's process group and drop its record |
-| `GET /api/settings` | App preferences `{collapseThinking}` |
+| `GET /api/settings` | App preferences `{collapseThinking, transcribe}`; `transcribe` is read-only, true when started with `-stt-url` |
 | `POST /api/settings` | Set app preferences (`{collapseThinking}`, persisted) |
+| `POST /api/transcribe` | Relay a recorded clip (raw audio body, its `Content-Type` kept, max 25 MiB) to `-stt-url`'s OpenAI-compatible `/v1/audio/transcriptions`; returns `{text}`. `?partial=1` marks a live preview of a recording still in progress and is passed on. 404 without `-stt-url`, 502 when the server fails. Nothing is stored |
 | `GET /api/update` | pi-web update status `{current, latest, available, autoUpdate, canUpdate, checkedAt}` |
 | `POST /api/update/check` | Force a pi-web update check |
 | `POST /api/update/apply` | Install the latest pi-web release and restart |

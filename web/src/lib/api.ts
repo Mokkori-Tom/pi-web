@@ -132,6 +132,8 @@ export interface PiStatus {
 
 export interface AppSettings {
   collapseThinking: boolean;
+  // read-only: true when pi-web was started with -stt-url
+  transcribe?: boolean;
 }
 
 export interface CreateSessionBody {
@@ -224,7 +226,15 @@ export const api = {
   killTerminal: (id: string) => request<void>(`/api/terminals/${sid(id)}`, { method: "DELETE" }),
 
   settings: () => request<AppSettings>("/api/settings"),
-  setSettings: (settings: AppSettings) => postJSON<AppSettings>("/api/settings", settings),
+  setSettings: (settings: Pick<AppSettings, "collapseThinking">) =>
+    postJSON<AppSettings>("/api/settings", settings),
+
+  transcribe: (audio: Blob, partial = false) =>
+    request<{ text: string }>(partial ? "/api/transcribe?partial=1" : "/api/transcribe", {
+      method: "POST",
+      headers: { "Content-Type": audio.type || "application/octet-stream" },
+      body: audio,
+    }),
 
   update: () => request<UpdateStatus>("/api/update"),
   checkUpdate: () => postJSON<UpdateStatus>("/api/update/check", {}),

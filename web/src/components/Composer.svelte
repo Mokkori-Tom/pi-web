@@ -3,11 +3,15 @@
   // `!` runs shell in the session cwd, `@` opens the fuzzy file finder, `/`
   // at the start opens the slash-command autocomplete, images paste/drop in
   // as chips, drafts persist per session. The state bar and the send/stop
-  // buttons live in a footer strip inside the same box.
+  // buttons live in a footer strip inside the same box. When the server has a
+  // speech-to-text relay, a mic button dictates into the caret (never sends),
+  // showing a live preview of what is heard while it records.
   import CommandPopover from "./CommandPopover.svelte";
   import FinderPopover from "./FinderPopover.svelte";
   import StateBar from "./StateBar.svelte";
   import { api, type ImagePart } from "../lib/api";
+  import { appSettings } from "../lib/app-settings.svelte";
+  import { Dictation, insertDictation } from "../lib/dictation";
   import { runBuiltin } from "../lib/builtins";
   import { parseBuiltin } from "../lib/commands";
   import { NEW_SESSION, clearDraft, loadDraft, saveDraft } from "../lib/drafts";
@@ -30,6 +34,11 @@
   let textarea = $state<HTMLTextAreaElement | null>(null);
   let finder = $state<ReturnType<typeof FinderPopover> | null>(null);
   let commandList = $state<ReturnType<typeof CommandPopover> | null>(null);
+
+  // dictation: idle -> recording -> transcribing -> idle
+  let mic = $state<"idle" | "recording" | "transcribing">("idle");
+  let heard = $state("");
+  const dictation = new Dictation();
 
   // finder state: the "@token" under the caret
   let finderOpen = $state(false);
@@ -146,6 +155,58 @@
       onInput();
     });
   }
+
+  // --- dictation ------------------------------------------------------------
+
+  async function toggleMic(): Promise<void> {
+    if (mic === "transcribing") return;
+    if (mic === "idle") {
+      try {
+        heard = "";
+        await dictation.start((t) => (heard = t));
+        mic = "recording";
+      } catch (err) {
+        toasts.error(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    mic = "transcribing";
+    // the caret where dictation lands is read when the clip comes back, so
+    // edits made while transcribing are respected
+    try {
+      const spoken = await dictation.stop();
+      if (!spoken.trim()) {
+        toasts.show("No speech recognized.", "warning");
+        return;
+      }
+      const caret = textarea?.selectionStart ?? text.length;
+      const next = insertDictation(text, caret, spoken);
+      text = next.text;
+      queueMicrotask(() => {
+        textarea?.focus();
+        textarea?.setSelectionRange(next.caret, next.caret);
+        onInput();
+      });
+    } catch (err) {
+      toasts.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      mic = "idle";
+      heard = "";
+    }
+  }
+
+  // a session switch mid-recording drops the clip rather than dictating into
+  // the wrong draft
+  $effect(() => {
+    void draftKey;
+    return () => {
+      if (mic === "recording") {
+        dictation.cancel();
+        mic = "idle";
+        heard = "";
+      }
+    };
+  });
 
   // --- images ---------------------------------------------------------------
 
@@ -345,6 +406,12 @@
   {/if}
 
   <div class="box">
+    {#if mic !== "idle"}
+      <div class="heard" aria-live="polite">
+        <span class="heard-tag">{mic === "recording" ? "● listening" : "… finishing"}</span>
+        <span class="heard-text" class:empty={!heard}>{heard || "speak — text appears here as it is heard"}</span>
+      </div>
+    {/if}
     <div class="input-row">
       <span class="prompt" aria-hidden="true">{text.trimStart().startsWith("!") ? "!" : "❯"}</span>
       <textarea
@@ -366,6 +433,19 @@
     </div>
     <div class="foot">
       <StateBar />
+      {#if appSettings.transcribe}
+        <button
+          type="button"
+          class="mic"
+          class:recording={mic === "recording"}
+          disabled={mic === "transcribing" || (!session.pending && !session.id)}
+          aria-pressed={mic === "recording"}
+          onclick={toggleMic}
+          title={mic === "recording" ? "Stop and transcribe" : "Dictate into the message"}
+        >
+          {mic === "recording" ? "● rec" : mic === "transcribing" ? "…" : "mic"}
+        </button>
+      {/if}
       {#if view.streaming}
         <button type="button" class="stop" onclick={stop} title="Abort the current turn (⌘.)">
           ■ stop
@@ -494,6 +574,66 @@
   }
   .stop:hover {
     background: var(--err-soft);
+  }
+  .heard {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding: 0.5rem 0.75rem 0.45rem 0.9rem;
+    border-bottom: 1px solid var(--border);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+  .heard-tag {
+    flex: none;
+    font-size: var(--text-xs);
+    letter-spacing: var(--track);
+    text-transform: uppercase;
+    font-weight: 600;
+    color: var(--err);
+  }
+  .heard-text {
+    min-width: 0;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .heard-text.empty {
+    color: var(--ink-faint);
+  }
+  .mic {
+    flex: none;
+    padding: 0.2rem 0.7rem;
+    font-size: var(--text-xs);
+    letter-spacing: var(--track);
+    text-transform: uppercase;
+    font-weight: 600;
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-sm);
+  }
+  .mic:hover:not(:disabled) {
+    border-color: var(--live);
+    color: var(--live-ink);
+  }
+  .mic.recording {
+    color: var(--surface);
+    background: var(--err);
+    border-color: var(--err);
+    animation: mic-pulse 1.2s ease-in-out infinite;
+  }
+  .mic:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  @keyframes mic-pulse {
+    50% {
+      opacity: 0.6;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mic.recording {
+      animation: none;
+    }
   }
   .send {
     flex: none;

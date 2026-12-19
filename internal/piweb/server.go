@@ -1,12 +1,14 @@
 package piweb
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -108,6 +110,7 @@ func newServer(cfg Config, sv *supervisor, upd *updater, pi *piManager, tm *term
 	s.mux.HandleFunc("DELETE /api/terminals/{id}", s.handleTerminalKill)
 	s.mux.HandleFunc("GET /api/settings", s.handleSettings)
 	s.mux.HandleFunc("POST /api/settings", s.handleSetSettings)
+	s.mux.HandleFunc("POST /api/transcribe", s.handleTranscribe)
 	s.mux.HandleFunc("GET /api/update", s.handleUpdateStatus)
 	s.mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	s.mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
@@ -1323,7 +1326,80 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	s.prefsMu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"collapseThinking": collapseThinking,
+		"transcribe":       s.cfg.STTURL != "",
 	})
+}
+
+// maxTranscribeBytes matches the OpenAI transcription upload limit; a minute
+// of browser opus is ~100 KB.
+const maxTranscribeBytes = 25 << 20
+
+// handleTranscribe relays a recorded clip, body and Content-Type untouched,
+// to the configured speech-to-text server and returns its JSON reply. Nothing
+// is stored: the audio and the text pass straight through.
+func (s *server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.STTURL == "" {
+		httpError(w, http.StatusNotFound, errors.New("speech-to-text is not configured (start pi-web with -stt-url)"))
+		return
+	}
+	// read the clip whole: simple STT servers reject a chunked body, so the
+	// relay must send a Content-Length
+	clip, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxTranscribeBytes))
+	if err != nil {
+		httpError(w, http.StatusRequestEntityTooLarge, err)
+		return
+	}
+	if len(clip) == 0 {
+		httpError(w, http.StatusBadRequest, errors.New("empty audio body"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	target := s.cfg.STTURL + "/v1/audio/transcriptions"
+	if r.URL.Query().Get("partial") == "1" {
+		// live preview of a recording in progress; the server may treat it
+		// as throwaway (no logging, no keeping)
+		target += "?partial=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(clip))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err)
+		return
+	}
+	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		httpError(w, http.StatusBadGateway, fmt.Errorf("speech-to-text server: %w", err))
+		return
+	}
+	defer resp.Body.Close()
+	reply, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		httpError(w, http.StatusBadGateway, fmt.Errorf("speech-to-text server: %w", err))
+		return
+	}
+	if resp.StatusCode/100 != 2 {
+		// OpenAI-style servers nest the message; flatten it to pi-web's {error}
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		msg := strings.TrimSpace(string(reply))
+		if json.Unmarshal(reply, &e) == nil && e.Error.Message != "" {
+			msg = e.Error.Message
+		}
+		httpError(w, http.StatusBadGateway, fmt.Errorf("speech-to-text server (%d): %s", resp.StatusCode, msg))
+		return
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(reply, &out); err != nil {
+		httpError(w, http.StatusBadGateway, fmt.Errorf("speech-to-text server: unreadable reply: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": out.Text})
 }
 
 func (s *server) handleSetSettings(w http.ResponseWriter, r *http.Request) {

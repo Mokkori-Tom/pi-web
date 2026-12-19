@@ -58,6 +58,10 @@ type Config struct {
 	// metadata for reattaching to detached shells, not session state); empty
 	// disables the terminal feature.
 	TerminalDir string
+	// STTURL is an OpenAI-compatible speech-to-text server (base URL, e.g.
+	// http://host:8124) that /api/transcribe relays audio to; empty hides the
+	// composer's mic button.
+	STTURL string
 }
 
 // Main is the pi-web entry point. It returns a process exit code.
@@ -79,6 +83,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	updateURL := fs.String("update-url", DefaultUpdateURL, "release metadata URL polled for updates")
 	updateInterval := fs.Duration("update-interval", DefaultUpdateInterval, "update check interval (0 disables the background check loop)")
 	autoUpdate := fs.Bool("auto-update", false, "apply newer releases automatically (seeds the persisted UI toggle)")
+	sttURL := fs.String("stt-url", "", "speech-to-text server base URL for the composer mic (OpenAI /v1/audio/transcriptions); empty disables it")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -100,6 +105,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		AutoUpdate:     *autoUpdate,
 		SettingsPath:   defaultSettingsPath(),
 		TerminalDir:    defaultTerminalDir(),
+		STTURL:         strings.TrimRight(*sttURL, "/"),
 	}
 	if cfg.Workspace == "" {
 		wd, err := os.Getwd()
