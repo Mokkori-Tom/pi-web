@@ -1340,8 +1340,8 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 const maxTranscribeBytes = 25 << 20
 
 // handleTranscribe relays a recorded clip, body and Content-Type untouched,
-// to the configured speech-to-text server and returns its JSON reply. Nothing
-// is stored: the audio and the text pass straight through.
+// to the configured speech-to-text server and returns its text, cleaned of
+// non-speech by cleanTranscript unless -stt-filter=false. Nothing is stored.
 func (s *server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.STTURL == "" {
 		httpError(w, http.StatusNotFound, errors.New("speech-to-text is not configured (start pi-web with -stt-url)"))
@@ -1408,6 +1408,9 @@ func (s *server) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(reply, &out); err != nil {
 		httpError(w, http.StatusBadGateway, fmt.Errorf("speech-to-text server: unreadable reply: %w", err))
 		return
+	}
+	if !s.cfg.STTRaw {
+		out.Text = cleanTranscript(out.Text)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"text": out.Text})
 }

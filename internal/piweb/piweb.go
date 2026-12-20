@@ -69,6 +69,9 @@ type Config struct {
 	// much silence, or at that length. 0 disables either.
 	STTSilence time.Duration
 	STTMax     time.Duration
+	// STTRaw passes the server's text through as is, skipping
+	// cleanTranscript (sound notes, laughs, subtitle closers).
+	STTRaw bool
 }
 
 // Main is the pi-web entry point. It returns a process exit code.
@@ -94,6 +97,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	sttURL := fs.String("stt-url", "", "speech-to-text server base URL for the composer mic (OpenAI /v1/audio/transcriptions); empty disables it")
 	sttSilence := fs.Duration("stt-silence", 15*time.Second, "stop a mic recording after this much silence (0 disables)")
 	sttMax := fs.Duration("stt-max", 5*time.Minute, "stop a mic recording at this length (0 disables)")
+	sttFilter := fs.Bool("stt-filter", true, "remove what the speech-to-text server writes for non-speech sound (\"(音楽)\", \"www\", a trailing \"ご視聴ありがとうございました\") from the text; -stt-filter=false passes it through")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -119,6 +123,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		STTLanguage:    *sttLanguage,
 		STTSilence:     *sttSilence,
 		STTMax:         *sttMax,
+		STTRaw:         !*sttFilter,
 	}
 	if cfg.Workspace == "" {
 		wd, err := os.Getwd()
