@@ -187,14 +187,28 @@ export interface CommandInfo {
   path?: string;
 }
 
+export type StreamingBehavior = "steer" | "followUp";
+
+// messageBody builds a POST /message body. Steering is the server's default,
+// so only a follow-up is spelled out; empty image lists are left off.
+export function messageBody(message: string, images?: ImagePart[], streamingBehavior?: StreamingBehavior) {
+  return {
+    message,
+    ...(images?.length ? { images } : {}),
+    ...(streamingBehavior === "followUp" ? { streamingBehavior } : {}),
+  };
+}
+
 export const api = {
   version: () => request<{ service: string; version: string }>("/version"),
 
   listSessions: () => request<{ sessions: SessionSummary[] }>("/api/sessions"),
   createSession: (body: CreateSessionBody) =>
     postJSON<{ id: string; file?: string }>("/api/sessions", body),
-  message: (id: string, message: string, images?: ImagePart[]) =>
-    postJSON<void>(`/api/sessions/${sid(id)}/message`, images?.length ? { message, images } : { message }),
+  // streamingBehavior only matters while the agent runs: "steer" (the
+  // server's default) or "followUp" (after the agent has finished).
+  message: (id: string, message: string, images?: ImagePart[], streamingBehavior?: StreamingBehavior) =>
+    postJSON<void>(`/api/sessions/${sid(id)}/message`, messageBody(message, images, streamingBehavior)),
   abort: (id: string) => postJSON<void>(`/api/sessions/${sid(id)}/abort`, {}),
   bash: (id: string, command: string) => postJSON<void>(`/api/sessions/${sid(id)}/bash`, { command }),
   setModel: (id: string, provider: string, modelId: string) =>

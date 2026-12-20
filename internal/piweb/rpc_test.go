@@ -91,7 +91,7 @@ func TestHelperPiRPC(t *testing.T) {
 		case "get_state":
 			respond(cmd.ID, "get_state", map[string]any{
 				"model":        map[string]any{"id": "stub-model"},
-				"isStreaming":  false,
+				"isStreaming":  os.Getenv("GO_PIWEB_STUB_STREAMING") != "",
 				"sessionFile":  "/tmp/stub-session.jsonl",
 				"sessionId":    sessionID,
 				"messageCount": 0,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSessionBody } from "./api";
+import { createSessionBody, messageBody } from "./api";
 
 const red = { data: "cmVk", mimeType: "image/png" };
 const blue = { data: "Ymx1ZQ==", mimeType: "image/jpeg" };
@@ -36,5 +36,24 @@ describe("createSessionBody", () => {
 
   it("maps a null cwd to undefined", () => {
     expect(createSessionBody({ cwd: null }, "hi").cwd).toBeUndefined();
+  });
+});
+
+describe("messageBody", () => {
+  it("leaves steering to the server's default", () => {
+    expect(messageBody("hi")).toEqual({ message: "hi" });
+    expect(messageBody("hi", [], "steer")).toEqual({ message: "hi" });
+  });
+
+  it("asks for a follow-up", () => {
+    expect(messageBody("after", undefined, "followUp")).toEqual({ message: "after", streamingBehavior: "followUp" });
+  });
+
+  it("keeps images with a follow-up", () => {
+    expect(messageBody("see", [red], "followUp")).toEqual({
+      message: "see",
+      images: [red],
+      streamingBehavior: "followUp",
+    });
   });
 });

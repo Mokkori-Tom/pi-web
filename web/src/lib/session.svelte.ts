@@ -90,13 +90,15 @@ export class SessionStore {
 
   // send delivers a message, creating the pending session first if needed.
   // Returns the session id (fresh for a pending session) or null on failure.
-  async send(message: string, images?: ImagePart[]): Promise<string | null> {
+  // `followUp` asks a running agent to take the message only after it has
+  // finished; a new session has nothing running, so it has no effect there.
+  async send(message: string, images?: ImagePart[], followUp = false): Promise<string | null> {
     try {
       if (this.pending) {
         const { id } = await api.createSession(createSessionBody(this.pending, message, images));
         return id;
       }
-      await api.message(this.view.id, message, images);
+      await api.message(this.view.id, message, images, followUp ? "followUp" : undefined);
       return this.view.id;
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : String(err));

@@ -39,7 +39,7 @@ accounts, cookies, or TLS.
 | `POST /api/sessions` | Create a session (optional `message`, `name`, `cwd`, `provider`+`modelId`, `thinking`, `images: [{data, mimeType}]` sent with the first `message`) |
 | `GET /api/sessions-changes` | SSE stream of bare `changed` events whenever a session spawns, exits, or starts or settles a turn; clients re-fetch `GET /api/sessions` |
 | `GET /api/sessions/{id}/events` | SSE stream of agent events (snapshot includes the session `cwd`). A session with no running child is served cold: the snapshot is read from its JSONL file without spawning pi, and the stream re-snapshots from the child once something interacts with the session |
-| `POST /api/sessions/{id}/message` | Send a message to a session (optional `images: [{data, mimeType}]`, base64) |
+| `POST /api/sessions/{id}/message` | Send a message to a session (optional `images: [{data, mimeType}]`, base64; optional `streamingBehavior`: while the agent runs, `steer` (default) delivers it before the next model call, `followUp` once the agent has finished — the composer's Alt+Enter or **later** button; ignored when idle) |
 | `POST /api/sessions/{id}/abort` | Abort the current turn |
 | `POST /api/sessions/{id}/bash` | Run a shell command in the workspace |
 | `POST /api/sessions/{id}/model` | Switch the session model (`{provider, modelId}`) |

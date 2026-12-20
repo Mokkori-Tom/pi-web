@@ -1,5 +1,7 @@
 <script lang="ts">
-  // The operator's input. Enter sends (IME-safe), Shift+Enter breaks a line,
+  // The operator's input. Enter sends (IME-safe) and steers while the agent
+  // runs; Alt+Enter, or the "later" button shown mid-run, queues a follow-up
+  // the agent gets once it has finished. Shift+Enter breaks a line,
   // `!` runs shell in the session cwd, `@` opens the fuzzy file finder, `/`
   // at the start opens the slash-command autocomplete, images paste/drop in
   // as chips, drafts persist per session. The state bar and the send/stop
@@ -16,6 +18,7 @@
   import { Dictation, insertDictation } from "../lib/dictation";
   import { runBuiltin } from "../lib/builtins";
   import { parseBuiltin } from "../lib/commands";
+  import { sendIntent } from "../lib/shortcuts";
   import { NEW_SESSION, clearDraft, loadDraft, saveDraft } from "../lib/drafts";
   import { rail } from "../lib/rail.svelte";
   import { router } from "../lib/router.svelte";
@@ -285,7 +288,9 @@
     }));
   }
 
-  async function submit(): Promise<void> {
+  // followUp only changes anything while the agent runs: the message then
+  // waits until the agent has finished instead of steering the current run.
+  async function submit(followUp = false): Promise<void> {
     const trimmed = text.trim();
     if (sending || (!trimmed && images.length === 0)) return;
 
@@ -331,7 +336,7 @@
     const wasPending = !!session.pending;
     const parts = toImageParts();
     try {
-      const id = await session.send(trimmed, parts);
+      const id = await session.send(trimmed, parts, followUp);
       if (id !== null) {
         clearComposer();
         if (wasPending) {
@@ -343,6 +348,10 @@
       sending = false;
     }
   }
+
+  const canSend = $derived(
+    !sending && (!!text.trim() || images.length > 0) && (!!session.pending || !!session.id),
+  );
 
   function clearComposer(): void {
     if (draftKey) clearDraft(draftKey);
@@ -389,9 +398,10 @@
       e.preventDefault();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    const intent = sendIntent(e);
+    if (intent) {
       e.preventDefault();
-      submit();
+      submit(intent === "followUp");
     }
   }
 </script>
@@ -477,33 +487,47 @@
       ></textarea>
     </div>
     <div class="foot">
-      <StateBar />
-      {#if appSettings.transcribe}
+      <div class="status"><StateBar /></div>
+      <div class="actions">
+        {#if appSettings.transcribe}
+          <button
+            type="button"
+            class="mic"
+            class:recording={mic === "recording"}
+            disabled={mic === "transcribing" || (!session.pending && !session.id)}
+            aria-pressed={mic === "recording"}
+            onclick={toggleMic}
+            title={mic === "recording" ? "Stop and transcribe" : "Dictate into the message"}
+          >
+            {mic === "recording" ? "● rec" : mic === "transcribing" ? "…" : "mic"}
+          </button>
+        {/if}
+        {#if view.streaming}
+          <button type="button" class="stop" onclick={stop} title="Abort the current turn (⌘.)">
+            ■ stop
+          </button>
+        {/if}
+        {#if view.streaming && session.id}
+          <button
+            type="button"
+            class="later"
+            disabled={!canSend}
+            onclick={() => submit(true)}
+            title="Send after the agent has finished (Alt+Enter)"
+          >
+            later
+          </button>
+        {/if}
         <button
           type="button"
-          class="mic"
-          class:recording={mic === "recording"}
-          disabled={mic === "transcribing" || (!session.pending && !session.id)}
-          aria-pressed={mic === "recording"}
-          onclick={toggleMic}
-          title={mic === "recording" ? "Stop and transcribe" : "Dictate into the message"}
+          class="send"
+          disabled={!canSend}
+          onclick={() => submit()}
+          title={view.streaming ? "Steer the running agent: it gets this before its next step (Enter)" : "Send (Enter)"}
         >
-          {mic === "recording" ? "● rec" : mic === "transcribing" ? "…" : "mic"}
+          {view.streaming ? "steer" : "send"}
         </button>
-      {/if}
-      {#if view.streaming}
-        <button type="button" class="stop" onclick={stop} title="Abort the current turn (⌘.)">
-          ■ stop
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="send"
-        disabled={sending || (!text.trim() && images.length === 0) || (!session.pending && !session.id)}
-        onclick={submit}
-      >
-        {view.streaming ? "steer" : "send"}
-      </button>
+      </div>
     </div>
   </div>
 
@@ -586,6 +610,29 @@
     /* inner radius tracks the box border so the tinted foot fills the corners */
     border-radius: 0 0 calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px);
   }
+  .status {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+  }
+  .actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-left: auto;
+  }
+  /* a phone has no room for the state bar beside up to four buttons
+     (mic, stop, later, steer): give the buttons their own row */
+  @media (max-width: 480px) {
+    .foot {
+      flex-wrap: wrap;
+      row-gap: 0.35rem;
+    }
+    .status {
+      flex-basis: 100%;
+    }
+  }
   .prompt {
     color: var(--live);
     font-weight: 600;
@@ -616,6 +663,10 @@
     color: var(--err);
     border: 1px solid var(--err);
     border-radius: var(--r-sm);
+  }
+  /* keep the destructive stop apart from the later/steer pair */
+  .stop + .later {
+    margin-left: 0.6rem;
   }
   .stop:hover {
     background: var(--err-soft);
@@ -680,6 +731,25 @@
       animation: none;
     }
   }
+  .later {
+    flex: none;
+    padding: 0.2rem 0.7rem;
+    font-size: var(--text-xs);
+    letter-spacing: var(--track);
+    text-transform: uppercase;
+    font-weight: 600;
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-sm);
+  }
+  .later:hover:not(:disabled) {
+    border-color: var(--live);
+    color: var(--live-ink);
+  }
+  .later:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
   .send {
     flex: none;
     padding: 0.2rem 0.8rem;
@@ -697,5 +767,17 @@
   .send:disabled {
     opacity: 0.4;
     cursor: default;
+  }
+  /* narrowest phones: tighter buttons so all four fit in the box */
+  @media (max-width: 400px) {
+    .actions {
+      gap: 0.4rem;
+    }
+    .mic,
+    .stop,
+    .later,
+    .send {
+      padding-inline: 0.5rem;
+    }
   }
 </style>

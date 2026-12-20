@@ -252,7 +252,7 @@ func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	// The first message's images go in the same prompt as its text, so the
 	// first model request carries them.
 	if req.Message != "" || len(req.Images) > 0 {
-		if err := s.sendPrompt(ctx, sess, req.Message, req.Images); err != nil {
+		if err := s.sendPrompt(ctx, sess, req.Message, req.Images, ""); err != nil {
 			httpError(w, http.StatusBadGateway, err)
 			return
 		}
@@ -424,6 +424,9 @@ func (s *server) handleMessage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Message string        `json:"message"`
 		Images  []promptImage `json:"images"`
+		// StreamingBehavior is how a message sent mid-run is queued: "steer" (the
+		// default) or "followUp". It is ignored when the agent is idle.
+		StreamingBehavior string `json:"streamingBehavior"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -432,19 +435,26 @@ func (s *server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, fmt.Errorf("empty message"))
 		return
 	}
+	if req.StreamingBehavior != "" && req.StreamingBehavior != "steer" && req.StreamingBehavior != "followUp" {
+		httpError(w, http.StatusBadRequest, fmt.Errorf("invalid streamingBehavior: %s (want steer or followUp)", req.StreamingBehavior))
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	defer cancel()
-	if err := s.sendPrompt(ctx, sess, req.Message, req.Images); err != nil {
+	if err := s.sendPrompt(ctx, sess, req.Message, req.Images, req.StreamingBehavior); err != nil {
 		httpError(w, http.StatusBadGateway, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 }
 
-// sendPrompt delivers a prompt, steering it into the queue when the agent is
-// mid-stream instead of failing. Images are forwarded as pi ImageContent
-// blocks.
-func (s *server) sendPrompt(ctx context.Context, sess *session, message string, images []promptImage) error {
+// sendPrompt delivers a prompt. When the agent is mid-stream it is queued
+// instead of failing: deliver "followUp" waits until the agent has finished
+// everything, anything else steers it in before the next model call. pi has
+// taken both values of streamingBehavior since it gained the field, so there
+// is no older-pi fallback to make; a rejection surfaces as the error. Images
+// are forwarded as pi ImageContent blocks.
+func (s *server) sendPrompt(ctx context.Context, sess *session, message string, images []promptImage, deliver string) error {
 	sess.touch()
 	var st agentState
 	if err := sess.rpc.call(ctx, map[string]any{"type": "get_state"}, &st); err != nil {
@@ -463,7 +473,11 @@ func (s *server) sendPrompt(ctx context.Context, sess *session, message string, 
 		cmd["images"] = blocks
 	}
 	if st.IsStreaming {
-		cmd["streamingBehavior"] = "steer"
+		if deliver == "followUp" {
+			cmd["streamingBehavior"] = "followUp"
+		} else {
+			cmd["streamingBehavior"] = "steer"
+		}
 	}
 	return sess.rpc.call(ctx, cmd, nil)
 }

@@ -101,7 +101,7 @@
           <span class="chip steer" title={q}>steer: {q}</span>
         {/each}
         {#each view.queue.followUp as q, i (i)}
-          <span class="chip follow" title={q}>then: {q}</span>
+          <span class="chip follow" title="follow-up: sent after the agent has finished — {q}">later: {q}</span>
         {/each}
       </span>
     {/if}

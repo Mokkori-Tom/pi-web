@@ -670,8 +670,9 @@ func TestCreateSessionForwardsFirstImages(t *testing.T) {
 }
 
 type loggedPrompt struct {
-	Message string `json:"message"`
-	Images  []struct {
+	Message           string `json:"message"`
+	StreamingBehavior string `json:"streamingBehavior"`
+	Images            []struct {
 		Type     string `json:"type"`
 		Data     string `json:"data"`
 		MimeType string `json:"mimeType"`
@@ -696,6 +697,73 @@ func readPromptLog(t *testing.T, path string) []loggedPrompt {
 		out = append(out, p)
 	}
 	return out
+}
+
+// TestMessageStreamingBehavior checks how a message is queued: mid-run it
+// steers unless the browser asks for a follow-up, and when the agent is idle
+// it goes out as a plain prompt whatever was asked.
+func TestMessageStreamingBehavior(t *testing.T) {
+	cases := []struct {
+		name      string
+		streaming bool
+		ask       string // streamingBehavior in the request ("" = omitted)
+		want      string // streamingBehavior that reaches pi ("" = none)
+	}{
+		{"running, default", true, "", "steer"},
+		{"running, steer", true, "steer", "steer"},
+		{"running, follow-up", true, "followUp", "followUp"},
+		{"idle, default", false, "", ""},
+		{"idle, follow-up", false, "followUp", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := filepath.Join(t.TempDir(), "prompts.jsonl")
+			t.Setenv("GO_PIWEB_PROMPT_LOG", logPath)
+			if tc.streaming {
+				t.Setenv("GO_PIWEB_STUB_STREAMING", "1")
+			}
+			ts, _ := newTestServer(t)
+			resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+			var created struct {
+				ID string `json:"id"`
+			}
+			decodeBody(t, resp, &created)
+
+			body := map[string]any{"message": "more"}
+			if tc.ask != "" {
+				body["streamingBehavior"] = tc.ask
+			}
+			msgResp := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/message", body)
+			if msgResp.StatusCode != http.StatusAccepted {
+				t.Fatalf("message: status %d", msgResp.StatusCode)
+			}
+			msgResp.Body.Close()
+
+			prompts := readPromptLog(t, logPath)
+			if len(prompts) != 1 {
+				t.Fatalf("got %d prompt commands, want 1: %+v", len(prompts), prompts)
+			}
+			if got := prompts[0].StreamingBehavior; got != tc.want {
+				t.Errorf("streamingBehavior = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("rejects unknown value", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})
+		var created struct {
+			ID string `json:"id"`
+		}
+		decodeBody(t, resp, &created)
+		msgResp := postJSON(t, ts.URL+"/api/sessions/"+created.ID+"/message", map[string]any{
+			"message": "more", "streamingBehavior": "later",
+		})
+		msgResp.Body.Close()
+		if msgResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("status %d, want 400", msgResp.StatusCode)
+		}
+	})
 }
 
 func TestCommandsEndpoint(t *testing.T) {
