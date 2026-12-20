@@ -3,7 +3,7 @@
 // "pending" state: a session that will be created on first message, carrying
 // the folder/model/thinking/name chosen in the new-session flow.
 
-import { api, type ImagePart } from "./api";
+import { api, createSessionBody, type ImagePart } from "./api";
 import { applyEvent, applySnapshot, emptyView, type SessionView } from "./feed";
 import { openSession } from "./sse";
 import { prefs } from "./prefs.svelte";
@@ -93,17 +93,7 @@ export class SessionStore {
   async send(message: string, images?: ImagePart[]): Promise<string | null> {
     try {
       if (this.pending) {
-        const p = this.pending;
-        const { id } = await api.createSession({
-          message,
-          cwd: p.cwd ?? undefined,
-          name: p.name || undefined,
-          provider: p.provider || undefined,
-          modelId: p.modelId || undefined,
-          thinking: p.thinking || undefined,
-        });
-        // images can't ride along on create; deliver them right after
-        if (images?.length) await api.message(id, "", images);
+        const { id } = await api.createSession(createSessionBody(this.pending, message, images));
         return id;
       }
       await api.message(this.view.id, message, images);

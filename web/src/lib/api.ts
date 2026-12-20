@@ -146,11 +146,32 @@ export interface CreateSessionBody {
   provider?: string;
   modelId?: string;
   thinking?: string;
+  images?: ImagePart[];
 }
 
 export interface ImagePart {
   data: string;
   mimeType: string;
+}
+
+// createSessionBody builds the create request for a session's first message.
+// Images ride along with the text so pi sends both in the first model request;
+// posting them afterwards turned them into a separate, later turn.
+export function createSessionBody(
+  preset: { cwd: string | null; name?: string; provider?: string; modelId?: string; thinking?: string },
+  message: string,
+  images?: ImagePart[],
+): CreateSessionBody {
+  const body: CreateSessionBody = {
+    message,
+    cwd: preset.cwd ?? undefined,
+    name: preset.name || undefined,
+    provider: preset.provider || undefined,
+    modelId: preset.modelId || undefined,
+    thinking: preset.thinking || undefined,
+  };
+  if (images?.length) body.images = images;
+  return body;
 }
 
 export interface ForkMessage {

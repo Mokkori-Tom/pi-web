@@ -612,6 +612,92 @@ func TestMessageWithImages(t *testing.T) {
 	}
 }
 
+// TestCreateSessionForwardsFirstImages checks that the first message's
+// images reach pi in the same prompt command as its text: one prompt, not a
+// text prompt followed by a separate image-only one.
+func TestCreateSessionForwardsFirstImages(t *testing.T) {
+	red := map[string]any{"data": "cmVk", "mimeType": "image/png"}
+	blue := map[string]any{"data": "Ymx1ZQ==", "mimeType": "image/jpeg"}
+	cases := []struct {
+		name    string
+		message string
+		images  []map[string]any
+		prompts int // prompt commands expected (0 for an empty create)
+	}{
+		{"text only", "hello", nil, 1},
+		{"image only", "", []map[string]any{red}, 1},
+		{"text and image", "what is this?", []map[string]any{red}, 1},
+		{"several images", "compare", []map[string]any{red, blue}, 1},
+		{"empty", "", nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := filepath.Join(t.TempDir(), "prompts.jsonl")
+			t.Setenv("GO_PIWEB_PROMPT_LOG", logPath)
+			ts, _ := newTestServer(t)
+
+			body := map[string]any{"message": tc.message}
+			if tc.images != nil {
+				body["images"] = tc.images
+			}
+			resp := postJSON(t, ts.URL+"/api/sessions", body)
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("create session: status %d", resp.StatusCode)
+			}
+			resp.Body.Close()
+
+			prompts := readPromptLog(t, logPath)
+			if len(prompts) != tc.prompts {
+				t.Fatalf("got %d prompt commands, want %d: %+v", len(prompts), tc.prompts, prompts)
+			}
+			if tc.prompts == 0 {
+				return
+			}
+			got := prompts[0]
+			if got.Message != tc.message {
+				t.Errorf("message = %q, want %q", got.Message, tc.message)
+			}
+			if len(got.Images) != len(tc.images) {
+				t.Fatalf("images = %d, want %d", len(got.Images), len(tc.images))
+			}
+			for i, img := range got.Images {
+				if img.Type != "image" || img.Data != tc.images[i]["data"] || img.MimeType != tc.images[i]["mimeType"] {
+					t.Errorf("image %d = %+v, want %v", i, img, tc.images[i])
+				}
+			}
+		})
+	}
+}
+
+type loggedPrompt struct {
+	Message string `json:"message"`
+	Images  []struct {
+		Type     string `json:"type"`
+		Data     string `json:"data"`
+		MimeType string `json:"mimeType"`
+	} `json:"images"`
+}
+
+func readPromptLog(t *testing.T, path string) []loggedPrompt {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []loggedPrompt
+	for line := range strings.Lines(string(data)) {
+		var p loggedPrompt
+		if err := json.Unmarshal([]byte(line), &p); err != nil {
+			t.Fatalf("decode prompt log: %v", err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func TestCommandsEndpoint(t *testing.T) {
 	ts, _ := newTestServer(t)
 	resp := postJSON(t, ts.URL+"/api/sessions", map[string]any{})

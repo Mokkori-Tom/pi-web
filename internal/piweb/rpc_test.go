@@ -114,6 +114,14 @@ func TestHelperPiRPC(t *testing.T) {
 		case "set_thinking_level":
 			respond(cmd.ID, "set_thinking_level", map[string]any{"level": cmd.Level})
 		case "prompt":
+			// Test hook: record each prompt command verbatim for tests that
+			// check what reached pi.
+			if logPath := os.Getenv("GO_PIWEB_PROMPT_LOG"); logPath != "" {
+				if f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+					f.Write(append(scanner.Bytes(), '\n'))
+					f.Close()
+				}
+			}
 			respond(cmd.ID, "prompt", nil)
 			if cmd.Message == "ask" {
 				// Test hook: an extension asks the operator a question.

@@ -204,12 +204,13 @@ func (s *server) handleSessionChanges(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Message  string `json:"message"`
-		Name     string `json:"name"`
-		Cwd      string `json:"cwd"`
-		Provider string `json:"provider"`
-		ModelID  string `json:"modelId"`
-		Thinking string `json:"thinking"`
+		Message  string        `json:"message"`
+		Name     string        `json:"name"`
+		Cwd      string        `json:"cwd"`
+		Provider string        `json:"provider"`
+		ModelID  string        `json:"modelId"`
+		Thinking string        `json:"thinking"`
+		Images   []promptImage `json:"images"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -248,8 +249,10 @@ func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Message != "" {
-		if err := s.sendPrompt(ctx, sess, req.Message, nil); err != nil {
+	// The first message's images go in the same prompt as its text, so the
+	// first model request carries them.
+	if req.Message != "" || len(req.Images) > 0 {
+		if err := s.sendPrompt(ctx, sess, req.Message, req.Images); err != nil {
 			httpError(w, http.StatusBadGateway, err)
 			return
 		}
