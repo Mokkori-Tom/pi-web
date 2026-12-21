@@ -126,6 +126,9 @@ func newServer(cfg Config, sv *supervisor, upd *updater, pi *piManager, tm *term
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", uiCSP)
+	h.Set("Referrer-Policy", "no-referrer")
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -822,6 +825,7 @@ func (s *server) handleRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", raw.ContentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", rawCSP(raw.ContentType))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw.Data)
 }
@@ -1058,7 +1062,7 @@ func (s *server) handleSetName(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleExport has pi render the session as HTML into a temp file and serves
-// it as a download.
+// it as a download, with a CSP <meta> so the saved file fetches nothing.
 func (s *server) handleExport(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.session(w, r)
 	if !ok {
@@ -1092,6 +1096,7 @@ func (s *server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if res.Path != out {
 		_ = os.Remove(res.Path)
 	}
+	data = withExportCSP(data)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pi-session-%s.html"`, safeFilePart(sess.id)))
 	w.WriteHeader(http.StatusOK)

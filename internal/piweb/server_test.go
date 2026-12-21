@@ -1559,6 +1559,10 @@ func TestExportEndpoint(t *testing.T) {
 	if !strings.Contains(string(body), "stub export") {
 		t.Fatalf("unexpected export body %q", body)
 	}
+	// the saved file is opened later from disk, so its policy rides inside it
+	if !strings.HasPrefix(string(body), `<html><meta http-equiv="Content-Security-Policy" content="default-src 'none';`) {
+		t.Fatalf("export lacks its CSP meta: %q", body)
+	}
 }
 
 func TestCompactWithInstructions(t *testing.T) {

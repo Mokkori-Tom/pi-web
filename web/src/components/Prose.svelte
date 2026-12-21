@@ -4,8 +4,11 @@
   // raw-innerHTML path, which matters because the feed can invoke bash
   // (feed XSS = shell RCE). Nothing in this app may bypass this component
   // into {@html}. Code blocks render through CodeBlock (lazy shiki + our
-  // copy control); the shiki theme follows the app theme.
+  // copy control); the shiki theme follows the app theme. Images load only
+  // from pi-web itself — see lib/images.ts for why external ones are links.
   import { Streamdown } from "svelte-streamdown";
+  import type { Tokens } from "marked";
+  import { externalImage, isSelfImage } from "../lib/images";
   import CodeBlock from "./CodeBlock.svelte";
   import { theme } from "../lib/theme.svelte";
 
@@ -23,7 +26,24 @@
     parseIncompleteMarkdown
     controls={{ code: false, table: false, mermaid: false }}
     components={{ code: CodeBlock }}
-  />
+  >
+    {#snippet image({ token }: { token: Tokens.Image })}
+      {@const src = token.href}
+      {@const alt = token.text}
+      {#if isSelfImage(src)}
+        <img {src} {alt} />
+      {:else}
+        {@const ext = externalImage(src)}
+        {#if ext}
+          <a class="ext-img" href={ext.href} target="_blank" rel="noopener noreferrer" title={ext.href}
+            >image{alt ? `: ${alt}` : ""} · {ext.host} ↗</a
+          >
+        {:else}
+          <span class="ext-img">image{alt ? `: ${alt}` : ""}</span>
+        {/if}
+      {/if}
+    {/snippet}
+  </Streamdown>
 </div>
 
 <style>
@@ -130,6 +150,18 @@
   .prose :global(img) {
     max-width: 100%;
     border-radius: var(--r-sm);
+  }
+  /* an external image held back: a quiet chip that opens it on purpose */
+  .ext-img {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    padding: 0.1em 0.45em;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--r-sm);
+    color: var(--ink-muted);
+    text-decoration: none;
+    overflow-wrap: anywhere;
   }
   .prose :global(> :last-child),
   .prose :global(> div > :last-child) {

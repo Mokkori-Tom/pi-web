@@ -82,6 +82,11 @@ Keep these true — they are the product:
   can invoke `/api/.../bash`: rendered model output is attacker-influenced,
   so markdown/HTML rendering must go through streamdown's hardened path and
   nothing may bypass it into `innerHTML`.
+  The same output must not make the browser fetch anything by itself: a
+  URL in an image is enough to carry data out. `csp.go` keeps every
+  automatic load on pi-web's own origin (UI, raw files, exports), and
+  `Prose` turns external images into links (`lib/images.ts`). Do not widen
+  `img-src` or add inline scripts.
 - **One child per live session.** The supervisor owns pi processes. The RPC
   client speaks LF-delimited JSON over stdio: responses carry the request
   id, everything else is an event. Event callbacks run on the single read
