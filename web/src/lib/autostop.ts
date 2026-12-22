@@ -22,7 +22,8 @@ const VOICE_MIN_DB = -60;
 const VOICE_BLOCKS = 3;
 const VOICE_SPAN = 6;
 
-export type StopReason = "silence" | "limit";
+// "lost": the browser or the system took the microphone away
+export type StopReason = "silence" | "limit" | "lost";
 
 export interface AutoStopLimits {
   silenceMs: number; // 0 disables

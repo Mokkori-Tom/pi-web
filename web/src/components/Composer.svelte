@@ -15,7 +15,8 @@
   import { api, type ImagePart } from "../lib/api";
   import { appSettings } from "../lib/app-settings.svelte";
   import type { StopReason } from "../lib/autostop";
-  import { Dictation, insertDictation } from "../lib/dictation";
+  import { Dictation, insertDictation, type MicLevel } from "../lib/dictation";
+  import { noTextReason } from "../lib/mic-report";
   import { runBuiltin } from "../lib/builtins";
   import { parseBuiltin } from "../lib/commands";
   import { sendIntent } from "../lib/shortcuts";
@@ -40,9 +41,10 @@
   let finder = $state<ReturnType<typeof FinderPopover> | null>(null);
   let commandList = $state<ReturnType<typeof CommandPopover> | null>(null);
 
-  // dictation: idle -> recording -> transcribing -> idle
-  let mic = $state<"idle" | "recording" | "transcribing">("idle");
+  // dictation: idle -> opening -> recording -> transcribing -> idle
+  let mic = $state<"idle" | "opening" | "recording" | "transcribing">("idle");
   let heard = $state("");
+  let level = $state.raw<MicLevel | null>(null);
   let stoppingIn = $state<number | null>(null);
   let composer = $state<HTMLDivElement | null>(null);
   let composing = false;
@@ -167,19 +169,24 @@
   // --- dictation ------------------------------------------------------------
 
   async function toggleMic(): Promise<void> {
-    if (mic === "transcribing") return;
+    // a press while the microphone opens must not open a second one
+    if (mic === "transcribing" || mic === "opening") return;
     if (mic === "idle") {
       try {
         heard = "";
+        level = null;
         stoppingIn = null;
-        await dictation.start({
+        mic = "opening";
+        const open = await dictation.start({
           limits: appSettings.dictationLimits,
           onPreview: (t) => (heard = t),
           onCountdown: (s) => (stoppingIn = s),
           onAutoStop: finishDictation,
+          onLevel: (l) => (level = l),
         });
-        mic = "recording";
+        if (open) mic = "recording";
       } catch (err) {
+        mic = "idle";
         toasts.error(err instanceof Error ? err.message : String(err));
       }
       return;
@@ -189,9 +196,26 @@
 
   function autoStopNote(reason: StopReason): string {
     const { silenceMs, maxMs } = appSettings.dictationLimits;
+    if (reason === "lost") return "The microphone was taken away.";
     return reason === "silence"
       ? `Mic stopped after ${silenceMs / 1000} s of silence.`
       : `Mic stopped at the ${maxMs / 1000} s limit.`;
+  }
+
+  function noTextNote(): string {
+    const clip = dictation.last;
+    if (!clip) return "No speech recognized.";
+    const s = clip.seconds.toFixed(1);
+    switch (noTextReason(clip)) {
+      case "short":
+        return `Recording too short (${s} s).`;
+      case "silent":
+        return `No sound came from the microphone (${s} s of silence). Try another browser.`;
+      case "faint":
+        return `Too quiet to recognize (${s} s).`;
+      default:
+        return `Sound was recorded (${s} s) but no speech recognized.`;
+    }
   }
 
   async function finishDictation(auto?: StopReason): Promise<void> {
@@ -204,7 +228,7 @@
     try {
       const spoken = await dictation.stop(!!auto);
       if (!spoken.trim()) {
-        toasts.show(note + "No speech recognized.", "warning");
+        toasts.show(note + noTextNote(), "warning");
         return;
       }
       // an automatic stop can land mid-IME; rewriting the text then would
@@ -241,7 +265,7 @@
   $effect(() => {
     void draftKey;
     return () => {
-      if (mic === "recording") {
+      if (mic === "recording" || mic === "opening") {
         dictation.cancel();
         mic = "idle";
         heard = "";
@@ -457,12 +481,17 @@
   <div class="box">
     {#if mic !== "idle"}
       <div class="heard" aria-live="polite">
-        <span class="heard-tag">{mic !== "recording"
+        <span class="heard-tag">{mic === "opening"
+            ? "… opening the mic"
+            : mic === "transcribing"
             ? "… finishing"
             : stoppingIn === null
-              ? "● listening"
+              ? `● listening ${Math.floor(level?.seconds ?? 0)} s`
               : `● stopping in ${stoppingIn}`}</span>
-        <span class="heard-text" class:empty={!heard}>{heard || "speak — text appears here as it is heard"}</span>
+        <span class="heard-text" class:empty={!heard}>{heard ||
+            (level?.silent
+              ? "No sound from the microphone. Try another browser, or check the system's microphone access."
+              : "speak — text appears here as it is heard")}</span>
       </div>
     {/if}
     <div class="input-row">
@@ -494,12 +523,12 @@
             type="button"
             class="mic"
             class:recording={mic === "recording"}
-            disabled={mic === "transcribing" || (!session.pending && !session.id)}
+            disabled={mic === "transcribing" || mic === "opening" || (!session.pending && !session.id)}
             aria-pressed={mic === "recording"}
             onclick={toggleMic}
             title={mic === "recording" ? "Stop and transcribe" : "Dictate into the message"}
           >
-            {mic === "recording" ? "● rec" : mic === "transcribing" ? "…" : "mic"}
+            {mic === "recording" ? "● rec" : mic === "transcribing" || mic === "opening" ? "…" : "mic"}
           </button>
         {/if}
         {#if view.streaming}
